@@ -17,8 +17,7 @@ extension AppModel {
     nonisolated static func prepareSteamLaunch(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset, backupRoot: URL) throws {
         try LaunchPolicy.validateSteamRuntime(container)
         let libraries = SteamScanner.scan(container).libraries
-        let native = NSHomeDirectory() + "/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
-        if let text = try? String(contentsOfFile: native, encoding: .utf8), !SteamScanner.nativeLibraryConflicts(libraries, nativeVDF: text).isEmpty {
+        if !SteamScanner.nativeLibraryConflicts(libraries).isEmpty {
             throw HarborError.protected("此环境与 Mac 原生 Steam 共用游戏库。请先分开库目录，避免平台文件互相覆盖。")
         }
         let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())

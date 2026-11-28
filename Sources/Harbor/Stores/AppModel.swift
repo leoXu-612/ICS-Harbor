@@ -126,11 +126,13 @@ import Observation
         let result = await Task.detached(priority: .utility) {
             let volumes = VolumeScanner.mounted()
             let driveWarnings = DriveMapper.restoreBindings(bindings, containers: containers, volumes: volumes)
-            return (steamContainers.map { SteamScanner.scan($0) }, volumes, driveWarnings)
+            let snapshots = steamContainers.map { SteamScanner.scan($0) }
+            let conflicts = SteamScanner.nativeLibraryConflicts(snapshots.flatMap(\.libraries))
+            return (snapshots, volumes, driveWarnings, conflicts)
         }.value
         games = result.0.flatMap(\.games); libraries = result.0.flatMap(\.libraries)
         warnings = result.0.flatMap(\.warnings) + result.2
-        conflictingLibraries = detectConflicts(libraries)
+        conflictingLibraries = result.3
         if !conflictingLibraries.isEmpty { warnings.append("检测到原生 Mac Steam 与 Wine 登记了同一游戏库。相关启动已阻止，请先分开库目录；不会自动删除或移动文件。") }
         volumes = result.1
         await pollCatalogActions()
@@ -233,11 +235,6 @@ import Observation
     func launchGame(_ game: GameRecord) {
         guard let container = container(game.containerID) else { return }
         beginLaunch(container: container, game: game)
-    }
-    private func detectConflicts(_ libraries: [LibraryRecord]) -> Set<String> {
-        let file = NSHomeDirectory() + "/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
-        guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return [] }
-        return SteamScanner.nativeLibraryConflicts(libraries, nativeVDF: text)
     }
     func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, runtimeEnvironment: [String: String] = [:]) {
         do {

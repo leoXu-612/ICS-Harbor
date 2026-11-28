@@ -68,6 +68,14 @@ public enum SteamScanner {
     }
 
     public static func isAppID(_ string: String) -> Bool { !string.isEmpty && string.count <= 12 && string.allSatisfy { $0.isASCII && $0.isNumber } }
+    /// Read at the point of use. A launch must see edits made since the last library refresh.
+    package static func nativeLibraryConflicts(_ libraries: [LibraryRecord],
+                                              manifest: URL = URL(fileURLWithPath: NSHomeDirectory())
+                                                .appendingPathComponent("Library/Application Support/Steam/steamapps/libraryfolders.vdf")) -> Set<String> {
+        guard let text = try? String(contentsOf: manifest, encoding: .utf8) else { return [] }
+        return nativeLibraryConflicts(libraries, nativeVDF: text)
+    }
+
     public static func nativeLibraryConflicts(_ libraries: [LibraryRecord], nativeVDF: String) -> Set<String> {
         guard let parsed = try? VDFParser.parse(nativeVDF), let folders = parsed["libraryfolders"]?.object else { return [] }
         let nativePaths = Set(folders.values.compactMap { $0["path"]?.string }.filter { $0.hasPrefix("/") }.map {
