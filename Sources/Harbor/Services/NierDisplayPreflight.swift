@@ -7,9 +7,7 @@ import os
 @MainActor enum NierDisplayPreflight {
     private static let repairs = DispatchQueue(label: "local.harbor.nier-display-repair", qos: .userInitiated)
     static func run(container: ContainerRecord, requests: URL, backupRoot: URL, cancelled: @escaping @MainActor @Sendable () -> Bool) async throws -> NierDisplayRepair {
-        guard let bundleURL = Bundle.main.resourceURL?.appendingPathComponent("Harbor_Harbor.bundle"),
-              let bundle = Bundle(url: bundleURL),
-              let source = bundle.url(forResource: "nier-display-probe", withExtension: "cs", subdirectory: "Resources") else {
+        guard let source = ShippedResource.displayProbe.url() else {
             throw HarborError.unavailable("显示预检组件缺失，请重新安装完整 Harbor 应用。")
         }
         // Remember even a disconnect/reconnect that returns to the same final layout.

@@ -37,10 +37,7 @@ enum CatalogWindowCloser {
             throw HarborError.unavailable("此 Wine 版本无法核实窗口进程，请从程序窗口退出。")
         }
         let fm = FileManager.default
-        let bundles = [Bundle.main.resourceURL, Bundle.main.executableURL?.deletingLastPathComponent()]
-        guard let payload = bundles.compactMap({ $0?.appendingPathComponent("Harbor_Harbor.bundle") })
-            .compactMap({ Bundle(url: $0)?.url(forResource: "catalog-window-close", withExtension: "exe", subdirectory: "Resources") })
-            .first else { throw HarborError.unavailable("缺少窗口关闭组件。") }
+        guard let payload = ShippedResource.windowCloser.url() else { throw HarborError.unavailable("缺少窗口关闭组件。") }
 
         // Fixed ASCII launcher argument. Executable names are UTF-16 DATA,
         // never cmd/VBS/launcher input, including names with % & or non-ASCII.

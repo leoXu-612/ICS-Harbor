@@ -194,7 +194,7 @@ import Observation
     }
     func provision(_ container: ContainerRecord, installSteam: Bool? = nil) {
         guard container.origin == .managed else { errorMessage = "不会重建关联的外部容器。"; return }
-        guard let bootstrap = AppPaths.bootstrap else { errorMessage = "安装资源包缺失，请重新解压或构建 Harbor。未修改容器。"; return }
+        guard let bootstrap = ShippedResource.bootstrap.url() else { errorMessage = "安装资源包缺失，请重新解压或构建 Harbor。未修改容器。"; return }
         if ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) {
             errorMessage = "此容器还有后台进程。请先完成或关闭其 Steam 安装器，再重试准备任务。"; return
         }
@@ -352,7 +352,7 @@ import Observation
         } else if let last = text.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), last.count < 160, !last.contains("###") { activeStage = last; taskProgress = nil }
     }
     func exportDiagnostics() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+        let version = AppPaths.version
         let overview = "Harbor \(version) · 本地诊断\n系统：\(ProcessInfo.processInfo.operatingSystemVersionString)\n容器：\(state.containers.count) · 游戏记录：\(games.count) · 已安装：\(readyCount) · 离线：\(offlineCount)\n"
         let containers = state.containers.map { "\($0.name) | \($0.displayOrigin) | \(Format.path($0.wrapperPath))" }.joined(separator: "\n")
         let tasks = state.activity.prefix(15).map { "\n\($0.title) [\($0.state.rawValue)]\n\($0.detail)\n\($0.log)" }.joined(separator: "\n")

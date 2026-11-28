@@ -13,10 +13,24 @@ enum AppPaths {
     static var cache: URL { root.appendingPathComponent("Cache") }
     static var requests: URL { root.appendingPathComponent("LaunchRequests") }
     static var backups: URL { root.appendingPathComponent("ConfigurationBackups") }
-    // Resolve the shipped resource bundle, never SwiftPM's absolute build-cache fallback.
-    static var bootstrap: URL? {
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent("Harbor_Harbor.bundle"), let bundle = Bundle(url: url) else { return nil }
-        return bundle.url(forResource: "bootstrap", withExtension: "sh", subdirectory: "Resources")
+}
+
+enum ShippedResource: String, CaseIterable {
+    case bootstrap = "bootstrap.sh"
+    case displayProbe = "nier-display-probe.cs"
+    case windowCloser = "catalog-window-close.exe"
+
+    func url(in application: Bundle = .main) -> URL? {
+        var roots = [application.resourceURL]
+        // The standalone close fixture places its bundle beside its driver.
+        if self == .windowCloser { roots.append(application.executableURL?.deletingLastPathComponent()) }
+        for root in roots.compactMap({ $0 }) {
+            let packageURL = root.appendingPathComponent("Harbor_Harbor.bundle")
+            if let file = Bundle(url: packageURL)?.url(forResource: rawValue, withExtension: nil, subdirectory: "Resources") {
+                return file
+            }
+        }
+        return nil
     }
 }
 

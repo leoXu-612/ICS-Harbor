@@ -12,6 +12,10 @@ if [ "$#" -gt 1 ]; then
   [ ! -e "$APP" ] && [ ! -L "$APP" ] || { echo "Output app already exists" >&2; exit 2; }
 fi
 BINARY="$APP/Contents/MacOS/Harbor"
+swift build -c "$CONFIGURATION"
+BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
+# A failed build or incomplete payload must leave the current launcher usable.
+diff -qr "$ROOT/Sources/Harbor/Resources" "$BIN_DIR/Harbor_Harbor.bundle/Resources"
 # A live Wine server can retain Harbor's macOS TCC attribution. Replacing this
 # ad-hoc signed launcher underneath it invalidates removable-volume access.
 # Refuse the update; never kill a game in order to complete a build.
@@ -24,14 +28,10 @@ fi
 while IFS= read -r app_pid; do
   [ -n "$app_pid" ] && kill -TERM "$app_pid"
 done < <(ps -axo pid=,comm= | awk -v p="$BINARY" 'index($0,p) {print $1}')
-swift build -c "$CONFIGURATION"
-BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Harbor" "$BINARY"
 cp "$ROOT/script/Info.plist" "$APP/Contents/Info.plist"
-if [ -d "$BIN_DIR/Harbor_Harbor.bundle" ]; then
-  ditto "$BIN_DIR/Harbor_Harbor.bundle" "$APP/Contents/Resources/Harbor_Harbor.bundle"
-fi
+ditto "$BIN_DIR/Harbor_Harbor.bundle" "$APP/Contents/Resources/Harbor_Harbor.bundle"
 if [ ! -f "$ROOT/dist/Harbor.icns" ] || [ "$ROOT/script/GenerateIcon.swift" -nt "$ROOT/dist/Harbor.icns" ]; then
   swift "$ROOT/script/GenerateIcon.swift" "$ROOT/dist/Harbor.iconset"
   iconutil -c icns "$ROOT/dist/Harbor.iconset" -o "$ROOT/dist/Harbor.icns"
