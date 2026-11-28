@@ -45,6 +45,7 @@ struct UnifiedCatalogView: View {
                 }
             }
         }
+        .focusedSceneValue(\.selectedCatalogEntry, selected)
         .background(CDSColor.surface1)
         .sheet(isPresented: $showTraffic) { CatalogTrafficSheet(model: model, application: nil) }
         .onChange(of: selectionState, initial: true) { old, current in
@@ -141,9 +142,9 @@ struct UnifiedCatalogView: View {
             Divider()
             switch entry.record {
             case .steam(let game):
-                GameInspector(model: model, game: game)
+                GameInspector(model: model, game: game, entry: entry)
             case .local(let app):
-                CatalogApplicationInspector(model: model, app: app, status: entry.status)
+                CatalogApplicationInspector(model: model, app: app, entry: entry)
             }
         }
         .id(entry.id)

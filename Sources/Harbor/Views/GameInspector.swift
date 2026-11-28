@@ -4,6 +4,7 @@ import HarborCore
 struct GameInspector: View {
     @Bindable var model: AppModel
     var game: GameRecord
+    let entry: UnifiedCatalogEntry
 
     @State private var showPresetEditor = false
     @State private var technicalExpanded = false
@@ -11,7 +12,6 @@ struct GameInspector: View {
     private var container: ContainerRecord? { model.container(game.containerID) }
     private var isLinked: Bool { container?.origin != .managed }
     private var progress: LaunchProgress? { model.progress(for: game) }
-    private var pending: Bool { model.pendingLaunch(in: game.containerID) != nil }
     private var conflict: Bool { container.map { model.hasLibraryConflict($0) } ?? false }
     private var favored: Bool { model.state.favorites.contains(game.id) }
     private var storageName: String {
@@ -57,21 +57,10 @@ struct GameInspector: View {
                             .foregroundStyle(CDSColor.textMuted)
                     }
 
-                    Button {
-                        if let progress, progress.isObservedRunning {
-                            model.focusLaunch(progress.id)
-                        } else {
-                            model.launchGame(game)
-                        }
-                    } label: {
-                        Label(pending ? "正在启动…"
-                              : progress?.isObservedRunning == true ? "显示窗口" : "启动",
-                              systemImage: pending ? "hourglass"
-                              : progress?.isObservedRunning == true ? "macwindow" : "play.fill")
-                    }
-                    .cdsButton(.primary, size: .lg, fullWidth: true)
-                    .disabled((game.availability != .ready || conflict || model.isWorking || pending)
-                              && progress?.isObservedRunning != true)
+                    CatalogActionButton(model: model, entry: entry)
+                        .cdsButton(.primary, size: .lg, fullWidth: true)
+                    CatalogFocusButton(model: model, entry: entry)
+                        .cdsButton(.outline, size: .sm)
 
                     if conflict {
                         Text("此环境存在共用库冲突，暂不能启动。请到运行环境查看原因。")
@@ -80,14 +69,14 @@ struct GameInspector: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button("查看库冲突") { model.section = .containers }
                             .cdsButton(.ghost, size: .xs)
-                    } else if game.availability == .ready {
+                    } else if case .launch = entry.action {
                         Text("需要时会自动打开 Steam。启动后可在“任务与诊断”查看每个阶段。")
                             .cdsType(10)
                             .foregroundStyle(CDSColor.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    if let progress, progress.isPending {
+                    if case .starting = entry.action, let progress, progress.isPending {
                         Button("查看启动进度") { model.presentProgress(progress.id) }
                             .cdsButton(.ghost, size: .xs)
                     }

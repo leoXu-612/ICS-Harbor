@@ -13,67 +13,94 @@ struct UnifiedCatalogTable: View {
         }
     }
 
-    // Give metadata its share of a wide window; leave the name column flexible.
-    private func catalog(width: CGFloat) -> some View {
-        Table(rows, selection: $selection, sortOrder: $sort) {
-            TableColumn("名称", value: \.name) { entry in
-                HStack(spacing: 8) {
-                    switch entry.record {
-                    case .steam(let game):
-                        LocalArtwork(path: game.coverPath ?? game.heroPath)
-                            .frame(width: 32, height: 36)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: CDSRadius.md))
-                    case .local(let app):
-                        WindowsApplicationIcon(executablePath: app.executablePath)
-                    }
+    private func nameColumn(compact: Bool) -> some TableColumnContent<UnifiedCatalogEntry, KeyPathComparator<UnifiedCatalogEntry>> {
+        TableColumn("名称", value: \UnifiedCatalogEntry.name) { entry in
+            HStack(spacing: 8) {
+                switch entry.record {
+                case .steam(let game):
+                    LocalArtwork(path: game.coverPath ?? game.heroPath)
+                        .frame(width: 32, height: 36)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: CDSRadius.md))
+                case .local(let app):
+                    WindowsApplicationIcon(executablePath: app.executablePath)
+                }
+                VStack(alignment: .leading, spacing: 2) {
                     Text(entry.name).cdsType(12.5, .medium).lineLimit(1)
-                    if entry.favorite {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 9)).foregroundStyle(.secondary)
-                            .accessibilityLabel("已收藏")
+                    if compact {
+                        Text("\(entry.sourceTitle) · \(entry.environment)")
+                            .cdsType(10).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                .padding(.vertical, 4)
-                .help(entry.name)
+                if entry.favorite {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9)).foregroundStyle(.secondary)
+                        .accessibilityLabel("已收藏")
+                }
             }
-            .width(min: 110, ideal: 210)
-            TableColumn("来源", value: \.sourceTitle) { entry in
-                Label(entry.sourceTitle, systemImage: entry.record.source.symbol)
-                    .labelStyle(.titleAndIcon).lineLimit(1)
-            }
-            .width(max(88, width * 0.16))
-            TableColumn("类型", value: \.kindTitle)
-                .width(max(40, width * 0.09))
-            TableColumn("环境", value: \.environment) { entry in
-                Text(entry.environment).lineLimit(1).help(entry.environment)
-            }
-            .width(max(72, width * 0.17))
-            TableColumn("状态", value: \.statusTitle) { entry in
-                CatalogStatusLabel(status: entry.status)
-            }
-            .width(max(85, width * 0.15))
+            .padding(.vertical, 4)
+            .help(entry.name)
         }
+        .width(min: 110, ideal: 210)
+    }
+
+    private var actionColumn: some TableColumnContent<UnifiedCatalogEntry, KeyPathComparator<UnifiedCatalogEntry>> {
+        TableColumn("操作", value: \UnifiedCatalogEntry.actionTitle) { entry in
+            CatalogActionButton(model: model, entry: entry)
+                .cdsButton(.secondary, size: .xs)
+        }
+        .width(96)
+    }
+
+    private var statusColumn: some TableColumnContent<UnifiedCatalogEntry, KeyPathComparator<UnifiedCatalogEntry>> {
+        TableColumn("状态", value: \UnifiedCatalogEntry.statusTitle) { entry in
+            CatalogStatusLabel(status: entry.status)
+        }
+        .width(86)
+    }
+
+    @ViewBuilder private func columns(width: CGFloat) -> some View {
+        if width < 660 {
+            Table(rows, selection: $selection, sortOrder: $sort) {
+                nameColumn(compact: true)
+                actionColumn
+                statusColumn
+            }
+        } else {
+            Table(rows, selection: $selection, sortOrder: $sort) {
+                nameColumn(compact: false)
+                actionColumn
+                TableColumn("来源", value: \.sourceTitle) { entry in
+                    Label(entry.sourceTitle, systemImage: entry.record.source.symbol)
+                        .labelStyle(.titleAndIcon).lineLimit(1)
+                }
+                .width(max(88, width * 0.13))
+                TableColumn("类型", value: \.kindTitle)
+                    .width(max(40, width * 0.07))
+                TableColumn("环境", value: \.environment) { entry in
+                    Text(entry.environment).lineLimit(1).help(entry.environment)
+                }
+                .width(max(72, width * 0.14))
+                statusColumn
+            }
+        }
+    }
+
+    private func catalog(width: CGFloat) -> some View {
+        columns(width: width)
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: CatalogRecord.ID.self) { ids in
             if let entry = rows.first(where: { ids.contains($0.id) }) {
+                CatalogActionButton(model: model, entry: entry)
+                CatalogFocusButton(model: model, entry: entry)
                 Button("显示详情", systemImage: "sidebar.trailing") { selection = entry.id }
                 switch entry.record {
                 case .steam(let game):
-                    if let progress = model.progress(for: game), progress.isObservedRunning {
-                        Button("显示窗口", systemImage: "macwindow") { model.focusLaunch(progress.id) }
-                    } else {
-                        Button("通过 Steam 启动", systemImage: "play.fill") { model.launchGame(game) }
-                            .disabled(game.availability != .ready || entry.status == .conflict
-                                      || model.isWorking || model.pendingLaunch(in: game.containerID) != nil)
-                    }
                     if let path = game.installDirectory {
                         Button("显示安装目录", systemImage: "folder") { model.reveal(path) }
                     }
                 case .local(let app):
-                    Button("启动 EXE", systemImage: "play.fill") { model.launchApplication(app) }
-                        .disabled(model.isWorking || model.pendingLaunch(in: app.containerID) != nil)
                     Button("启动设置…") { model.editApplication(app) }
                     Button("显示 EXE 文件", systemImage: "folder") { model.reveal(app.executablePath) }
                 }
@@ -120,10 +147,10 @@ struct CatalogStatusLabel: View {
 
     private var color: Color {
         switch status {
-        case .installed, .windowDetected: CDSColor.signal
-        case .starting: CDSColor.clay
+        case .installed, .running: CDSColor.signal
+        case .starting, .closing: CDSColor.clay
         case .conflict, .failed: CDSColor.fault
-        case .incomplete, .unreadable, .noEnvironment: CDSColor.warning
+        case .incomplete, .unreadable, .noEnvironment, .uncertain: CDSColor.warning
         case .offline, .missing, .unverified: CDSColor.textMuted
         }
     }

@@ -2,7 +2,7 @@
 
 A native macOS manager for Windows applications and Steam games, powered by Wine.
 
-ICS-Harbor 是 ICS 系列的原生 macOS Windows 应用与 Steam 游戏管理器。Harbor 意为“港湾”，沿用已有帆船标识与应用名称。0.6.1 是可在本机运行的开发预览，不是已公证的公开正式发行版。
+ICS-Harbor 是 ICS 系列的原生 macOS Windows 应用与 Steam 游戏管理器。Harbor 意为“港湾”，沿用已有帆船标识与应用名称。0.6.3 是可在本机运行的开发预览，不是已公证的公开正式发行版。
 
 仓库与项目名称为 **ICS-Harbor**；应用仍为 `Harbor.app`，现有数据目录、Bundle ID 和容器路径不变，不因项目命名而迁移用户数据。
 
@@ -14,7 +14,7 @@ Harbor 不捆绑 Windows、Steam、Wine 引擎或游戏。它管理独立环境�
 
 从 [GitHub Releases](https://github.com/leoXu-612/ICS-Harbor/releases) 下载 DMG，打开后将 `Harbor.app` 拖入 `Applications`。此开发预览使用 ad-hoc 签名，未经 Apple 公证；首次打开可能被 macOS 拦截，确认下载来源后可在“系统设置 → 隐私与安全性”中选择“仍要打开”。此预览为 Apple Silicon 构建，需要 macOS 14.6 或更新版本和 Rosetta。首次准备组件下载约 266 MB，容器所在盘需至少 10 GiB 可用空间，应用与游戏空间另计。
 
-**全部内容**汇总 Steam 本地清单和手动导入的 Windows 程序，可按名称、类型、环境和状态查找。选中一行打开右侧详情。类型是可编辑的标签：在条目上打开菜单即可把本地 EXE 标为游戏，或把 Steam 软件标为应用；改分类不会更换启动方式、移动文件或重建环境。
+**全部内容**汇总 Steam 本地清单和手动导入的 Windows 程序，可按名称、类型、环境和状态查找。在条目所在行点「启动」即可打开；确认该程序正在运行后，同一位置变成「关闭」。点「关闭」会向该程序请求正常退出；如有未保存的内容，请在程序自己的提示中选择。需要查看文件、启动选项或诊断时再选中条目。类型是可编辑的标签：在条目上打开菜单即可把本地 EXE 标为游戏，或把 Steam 软件标为应用；改分类不会更换启动方式、移动文件或重建环境。
 
 **来源 → Steam / 本地导入**分别维护平台会话及程序入口；**运行环境**管理 Wine 环境、进程占用、图形配置和磁盘映射。Epic Games 和 GOG 是规划中的连接器，尚无自动导入或账号接入。
 
@@ -52,7 +52,7 @@ Windows 应用列表会在名称旁显示 EXE 自带图标。图标在后台从�
 
 ### 统一管理启动器
 
-Steam 的启动、显示窗口、在线状态和正常退出统一放在“来源 → Steam → 接入设置”中；游戏详情不再重复提供“打开 Steam”按钮。点击“启动游戏”仍会按需唤起它需要的 Steam，不要求提前手动启动客户端。
+点击侧栏 Steam 旁的开关可启动或正常退出客户端。多个环境装有 Steam 时，在来源页选择目标环境后切换。开启会按需启动 Wine，退出后空闲环境由 Wine 自动回收，共用环境中的独立程序可以继续运行。点击“启动游戏”仍会按需唤起它需要的 Steam，不要求提前手动启动客户端。
 
 运行环境、启动器和游戏是三个不同层次。“正常退出 Steam”不是结束整个 Wine 环境；结束托管环境仍是单独确认的高级操作。Steam 游戏仍自动发现，独立 EXE 从统一清单的入口运行，不依赖 Steam 的开关。
 
@@ -122,7 +122,7 @@ Codex 的 Run 按钮使用同一脚本。其他参数：`--build-only`、`--logs
 ./script/package_dmg.sh
 ```
 
-默认输出 `dist/Harbor-0.6.1-Preview.zip` 及 SHA-256。应用资源从 `.app/Contents/Resources` 读取，不依赖源码或 SwiftPM 的绝对构建路径。GUI 可用 `--data-root /absolute/test/path` 隔离验收数据。升级前应备份 `state.json`；回退旧版应用需使用对应的状态备份，避免旧版丢弃新增应用记录或无法读取新增任务类型。
+默认输出 `dist/Harbor-0.6.3-Preview.zip` 及 SHA-256。应用资源从 `.app/Contents/Resources` 读取，不依赖源码或 SwiftPM 的绝对构建路径。GUI 可用 `--data-root /absolute/test/path` 隔离验收数据。升级前应备份 `state.json`；回退旧版应用需使用对应的状态备份，避免旧版丢弃新增应用记录或无法读取新增任务类型。
 
 ## 状态与限制
 

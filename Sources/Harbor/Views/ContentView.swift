@@ -78,12 +78,19 @@ struct ContentView: View {
                 .padding(.bottom, 4)
 
             ForEach(items) { item in
-                SidebarRow(
-                    item: item,
-                    selected: model.section == item,
-                    note: sidebarNote(item)
-                ) {
-                    model.navigate(item)
+                HStack(spacing: 3) {
+                    SidebarRow(
+                        item: item,
+                        selected: model.section == item,
+                        note: sidebarNote(item)
+                    ) {
+                        model.navigate(item)
+                    }
+                    if item == .steam, model.installedSteamEnvironments.count == 1,
+                       let container = model.installedSteamEnvironments.first {
+                        SteamPowerToggle(model: model, container: container, compact: true)
+                            .padding(.trailing, 3)
+                    }
                 }
             }
         }
@@ -246,6 +253,7 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Image(systemName: source.symbol).foregroundStyle(CDSColor.clay)
                 Text(source.title).cdsType(17, .semibold)
+                if source == .steam { SteamSourcePower(model: model) }
                 Spacer()
                 if source.isAvailable {
                     SourceTabs(settings: $model.sourceSettingsVisible)

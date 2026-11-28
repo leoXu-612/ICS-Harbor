@@ -12,7 +12,7 @@ struct GuideView: View {
                 CDSSurface(level: .two, radius: CDSRadius.xl, padding: 0) {
                     VStack(spacing: 0) {
                         route("启动已添加的内容",
-                              detail: "在全部内容中搜索名称，按类型或环境筛选，选中条目后在详情中启动。",
+                              detail: "在全部内容中找到条目，点行内「启动」。运行后点同一处的「关闭」即可请求正常退出。",
                               symbol: "gamecontroller", button: "打开全部内容") { model.navigate(.library) }
                         CDSHairline(inset: 60)
                         route("安装 Windows 软件",
@@ -29,7 +29,7 @@ struct GuideView: View {
                     Text("运行中，怎么操作？").cdsType(15, .semibold)
                     VStack(alignment: .leading, spacing: CDSSpacing.base) {
                         help("想打开或退出 Steam",
-                             "前往「Steam → 接入设置」，选择运行该客户端的环境。退出前先保存并关闭游戏；关闭 Harbor 本身不会结束 Windows 程序。",
+                             "点击侧栏 Steam 旁的开关。多个 Steam 环境可在来源页选择。退出前先保存并关闭游戏；关闭 Harbor 本身不会结束 Windows 程序。",
                              destination: .steam, action: "管理 Steam")
                         help("不知道是在加载还是卡住",
                              "“启动记录”显示已确认的检查点和等待时间。没有新状态时会提示等待较久；“停止跟踪”不会强杀程序。",

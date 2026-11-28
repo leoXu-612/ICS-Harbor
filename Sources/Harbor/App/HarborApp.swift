@@ -6,14 +6,8 @@ import AppKit
     @State private var model = AppModel()
     @AppStorage("appearance") private var appearance = "system"
     private var colorScheme: ColorScheme? { appearance == "light" ? .light : appearance == "dark" ? .dark : nil }
-    private var selectionCanLaunch: Bool {
-        guard !model.isWorking,
-              model.section == .library || (model.section.source?.isAvailable == true && !model.sourceSettingsVisible) else { return false }
-        if let game = model.selectedGame {
-            return game.availability == .ready && model.container(game.containerID).map { !model.hasLibraryConflict($0) } == true
-        }
-        return model.selectedApplication != nil
-    }
+    @FocusedValue(\.selectedCatalogEntry) private var catalogEntry
+
     var body: some Scene {
         WindowGroup("Harbor", id: "main") {
             ContentView(model: model)
@@ -29,12 +23,18 @@ import AppKit
                 Button("导入已安装程序…") { model.addApplication() }
                     .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(model.state.containers.isEmpty)
                 Divider()
-                Button("启动所选条目") {
-                    if let game = model.selectedGame { model.launchGame(game) }
-                    else if let app = model.selectedApplication { model.launchApplication(app) }
+                if let entry = catalogEntry {
+                    if case .launch = entry.action {
+                        CatalogActionButton(model: model, entry: entry)
+                            .keyboardShortcut(.return, modifiers: .command)
+                    } else {
+                        // Close is explicit. Repeating the launch shortcut must never quit the target.
+                        CatalogActionButton(model: model, entry: entry)
+                    }
+                    CatalogFocusButton(model: model, entry: entry)
+                } else {
+                    Button("启动所选条目") {}.disabled(true)
                 }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!selectionCanLaunch)
                 Button("刷新资料库") { Task { await model.refresh() } }.keyboardShortcut("r")
                 Button("关联现有容器…") { model.linkContainer() }.keyboardShortcut("o")
                 Divider()

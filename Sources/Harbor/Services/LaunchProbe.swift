@@ -18,6 +18,19 @@ enum LaunchProbe {
         let root = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().path + "/"
         return executablePath(pid)?.hasPrefix(root) == true
     }
+    static func steamClients(in c: ContainerRecord, containers: [ContainerRecord]) throws -> [Int32] {
+        let engine = URL(fileURLWithPath: c.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().standardizedFileURL
+        guard containers.filter({ URL(fileURLWithPath: $0.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().standardizedFileURL.path == engine.path }).count == 1 else {
+            throw HarborError.unavailable("多个环境共用同一引擎路径，无法确定 Steam 会话归属。")
+        }
+        return try CatalogProcessProbe.processList().filter {
+            isSteamClientCommand($0.command) && owns($0.pid, container: c)
+        }.map(\.pid)
+    }
+
+    private static func isSteamClientCommand(_ command: String) -> Bool {
+        command.replacingOccurrences(of: "/", with: "\\").lowercased() == "c:\\program files (x86)\\steam\\steam.exe"
+    }
     static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
         let entries = ProcessProbe.entries()
         let windows = visibleWindowPIDs()
@@ -30,7 +43,7 @@ enum LaunchProbe {
             let container = target.container
             let engine = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().path + "/"
             let scoped = entries.filter { entry in paths[entry.pid]?.hasPrefix(engine) == true }
-            let steam = scoped.first { $0.command.replacingOccurrences(of: "/", with: "\\").lowercased() == "c:\\program files (x86)\\steam\\steam.exe" }
+            let steam = scoped.first { isSteamClientCommand($0.command) }
             let steamFamily = scoped.filter {
                 let command = $0.command.lowercased()
                 return command.contains("\\steam\\") && (command.hasSuffix("\\steam.exe") || command.hasSuffix("\\steamwebhelper.exe"))

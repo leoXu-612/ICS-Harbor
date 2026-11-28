@@ -31,7 +31,13 @@ import Observation
     var activeTaskID: UUID?
     var activeStage = ""
     var taskProgress: Double?
+    var liveCatalogProcesses: [String: [CatalogLiveProcess]] = [:]
+    var catalogSnapshotReady = false
+    var catalogRequests: [String: CatalogQuickAction] = [:]
+    @ObservationIgnored var catalogScanID: UInt64 = 0
+    @ObservationIgnored var catalogPollActive = false
     var launchProgress: [UUID: LaunchProgress] = [:]
+    var steamPowerRequests: [UUID: Bool] = [:]
     var containerSignals: [UUID: LaunchEvidence] = [:]
     var focusedLaunchID: UUID?
     var lastRefreshedAt: Date?
@@ -70,8 +76,11 @@ import Observation
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refresh() } }
         launchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.launchProgress.values.contains(where: \.isPending) else { return }
-                await self.pollLaunches()
+                guard let self else { return }
+                if !self.launchTargets.isEmpty { await self.pollLaunches() }
+                if !self.liveCatalogProcesses.isEmpty || !self.launchTargets.isEmpty || !self.catalogRequests.isEmpty {
+                    await self.pollCatalogActions()
+                }
             }
         }
         Task { await refresh() }
@@ -113,6 +122,7 @@ import Observation
         conflictingLibraries = detectConflicts(libraries)
         if !conflictingLibraries.isEmpty { warnings.append("检测到原生 Mac Steam 与 Wine 登记了同一游戏库。相关启动已阻止，请先分开库目录；不会自动删除或移动文件。") }
         volumes = result.1
+        await pollCatalogActions()
         lastRefreshedAt = Date(); isRefreshing = false
     }
     private func volumeChanged() async {
@@ -221,15 +231,6 @@ import Observation
             run(title: "启动 \(game?.name ?? "Steam")", executable: container.launcher, arguments: ["WSS-installer", launcher.path], environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
         } catch { failLaunch(activityID, reason: error.localizedDescription) }
     }
-    func requestStop(_ container: ContainerRecord) {
-        guard Panels.confirm(title: "正常退出 \(container.name)？", message: "请先在游戏内保存并退出。这里只请求 Steam 正常退出，不强杀 Wine，也不影响其他容器。", action: "请求退出") else { return }
-        do {
-            try FileManager.default.createDirectory(at: AppPaths.requests, withIntermediateDirectories: true)
-            let file = AppPaths.requests.appendingPathComponent(UUID().uuidString + ".cmd")
-            let launcher = try WindowsCommand.writeLaunchRequest(LaunchPolicy.shutdownBatch, to: file)
-            run(title: "退出 Steam", executable: container.launcher, arguments: ["WSS-installer", launcher.path], success: "已发送正常退出请求；如果仍在运行，请在 Steam 菜单中选择 Exit。", requested: true)
-        } catch { errorMessage = error.localizedDescription }
-    }
     func endManagedRuntime(_ container: ContainerRecord) {
         guard container.origin == .managed,
               (try? String(contentsOfFile: container.wrapperPath + "/Contents/HarborManagedRuntime", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == container.id.uuidString else { return }
@@ -305,6 +306,10 @@ import Observation
                     if activityID != nil {
                         if stopped.terminationStatus != 0, self.launchProgress[record.id]?.isPending == true {
                             self.failLaunch(record.id, reason: "启动器退出（\(stopped.terminationStatus)）。可查看 Steam 提示或诊断；不会自动重启。")
+                        }
+                        if stopped.terminationStatus != 0, self.launchProgress[record.id] == nil, self.state.activity[index].state == .requested {
+                            self.state.activity[index].state = .failed
+                            self.state.activity[index].detail = "启动器返回错误（\(stopped.terminationStatus)）"
                         }
                     } else {
                         self.state.activity[index].state = stopped.terminationStatus == 0 ? (requested ? .requested : .succeeded) : .failed

@@ -14,7 +14,27 @@ extension AppModel {
     func progress(for game: GameRecord) -> LaunchProgress? {
         launchProgress.values.filter { $0.containerID == game.containerID && $0.appID == game.appID }.max { $0.startedAt < $1.startedAt }
     }
+    nonisolated static func prepareSteamLaunch(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset, backupRoot: URL) throws {
+        guard FileManager.default.isExecutableFile(atPath: container.launcher), FileManager.default.fileExists(atPath: container.steamExecutable) else { throw HarborError.unavailable("尚未找到启动器或 Steam.exe，请先准备运行环境。") }
+        let libraries = SteamScanner.scan(container).libraries
+        let native = NSHomeDirectory() + "/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
+        if let text = try? String(contentsOfFile: native, encoding: .utf8), !SteamScanner.nativeLibraryConflicts(libraries, nativeVDF: text).isEmpty {
+            throw HarborError.protected("此环境与 Mac 原生 Steam 共用游戏库。请先分开库目录，避免平台文件互相覆盖。")
+        }
+        let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())
+        if let game {
+            try LaunchPolicy.validate(game: game, container: container, preset: preset, busy: busy, linkedAuthorized: RuntimeControl.isAuthorized(container, root: backupRoot))
+            guard let path = game.installDirectory, FileManager.default.isReadableFile(atPath: path) else { throw HarborError.unavailable("游戏目录暂时不可读。请连接原磁盘并确认权限，未触发重新下载。") }
+        }
+        // A cold, client-only launch restores the original baseline.
+        // Showing an already-running Steam must not reset its session.
+        if game != nil || !busy {
+            try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, busy: busy)
+        }
+    }
+
     func beginLaunch(container: ContainerRecord, game: GameRecord?) {
+        guard steamPowerRequests[container.id] == nil else { notice = "正在切换此环境中的 Steam，请稍候。"; return }
         guard !isWorking else { errorMessage = "请等待组件准备任务完成。"; return }
         if let pending = pendingLaunch(in: container.id) {
             focusedLaunchID = pending.id; notice = "这个环境已有启动请求，已显示其进度，没有重复启动。"; return
@@ -32,22 +52,7 @@ extension AppModel {
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> String? in
                 do {
-                    guard FileManager.default.isExecutableFile(atPath: container.launcher), FileManager.default.fileExists(atPath: container.steamExecutable) else { throw HarborError.unavailable("尚未找到启动器或 Steam.exe，请先准备运行环境。") }
-                    let libraries = SteamScanner.scan(container).libraries
-                    let native = NSHomeDirectory() + "/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
-                    if let text = try? String(contentsOfFile: native, encoding: .utf8), !SteamScanner.nativeLibraryConflicts(libraries, nativeVDF: text).isEmpty {
-                        throw HarborError.protected("此环境与 Mac 原生 Steam 共用游戏库。请先分开库目录，避免平台文件互相覆盖。")
-                    }
-                    let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())
-                    if let game {
-                        try LaunchPolicy.validate(game: game, container: container, preset: preset, busy: busy, linkedAuthorized: RuntimeControl.isAuthorized(container, root: backupRoot))
-                        guard let path = game.installDirectory, FileManager.default.isReadableFile(atPath: path) else { throw HarborError.unavailable("游戏目录暂时不可读。请连接原磁盘并确认权限，未触发重新下载。") }
-                    }
-                    // A cold, client-only launch restores the original baseline.
-                    // Showing an already-running Steam must not reset its session.
-                    if game != nil || !busy {
-                        try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, busy: busy)
-                    }
+                    try Self.prepareSteamLaunch(container, game: game, preset: preset, backupRoot: backupRoot)
                     return nil
                 } catch { return error.localizedDescription }
             }.value

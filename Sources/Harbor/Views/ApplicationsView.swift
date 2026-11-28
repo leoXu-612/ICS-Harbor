@@ -12,7 +12,7 @@ struct ApplicationsView: View {
 struct CatalogApplicationInspector: View {
     let model: AppModel
     let app: WindowsApplication
-    let status: CatalogStatus
+    let entry: UnifiedCatalogEntry
     @State private var detailsExpanded = false
     @State private var showTraffic = false
 
@@ -29,14 +29,15 @@ struct CatalogApplicationInspector: View {
                     Spacer(minLength: 0)
                 }
 
-                CatalogStatusLabel(status: status)
+                CatalogStatusLabel(status: entry.status)
                     .cdsType(11)
 
-                Button("启动", systemImage: "play.fill") { model.launchApplication(app) }
+                CatalogActionButton(model: model, entry: entry)
                     .cdsButton(.primary, size: .lg, fullWidth: true)
-                    .disabled(model.isWorking || model.pendingLaunch(in: app.containerID) != nil)
+                CatalogFocusButton(model: model, entry: entry)
+                    .cdsButton(.outline, size: .sm)
 
-                if status == .unreadable {
+                if entry.status == .unreadable {
                     Text("连接原磁盘，或在启动设置中重新选择 EXE。")
                         .cdsType(11).foregroundStyle(CDSColor.warning)
                 }
@@ -53,7 +54,12 @@ struct CatalogApplicationInspector: View {
                 }
 
                 if let progress = model.applicationProgress(app) {
-                    LaunchProgressView(model: model, progress: progress, compact: true)
+                    if case .starting = entry.action, progress.isPending {
+                        LaunchProgressView(model: model, progress: progress, compact: true)
+                    } else {
+                        Button("查看上次启动记录", systemImage: "clock") { model.presentProgress(progress.id) }
+                            .cdsButton(.ghost, size: .xs)
+                    }
                 }
 
                 Button("流量与资源使用…", systemImage: "waveform.path.ecg") { showTraffic = true }
@@ -83,7 +89,7 @@ struct CatalogApplicationInspector: View {
                 }
                 .font(.system(size: 12, weight: .medium))
 
-                Text("通过 EXE 启动时继承环境原始图形参数。退出请使用程序自己的菜单；关闭 Harbor 不会关闭程序。")
+                Text("通过 EXE 启动时继承环境原始图形参数。关闭请求由程序处理；如有保存提示，请在程序窗口中确认。")
                     .cdsType(10.5)
                     .foregroundStyle(CDSColor.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
