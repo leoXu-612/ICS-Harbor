@@ -55,19 +55,17 @@ extension AppModel {
         Task {
             let plan = await Task.detached(priority: .userInitiated) { () -> Result<(URL, URL, String), Error> in
                 do {
-                    let runtimeInfo = RuntimeInfo.read(container)
-                    guard FileManager.default.isExecutableFile(atPath: container.launcher), installing ? runtimeInfo.applicationReady : runtimeInfo.initialized else { throw HarborError.unavailable("请先完成这个运行环境的准备。") }
+                    try LaunchPolicy.validateStandaloneRuntime(container, installing: installing)
                     let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())
                     if installing {
-                        guard container.origin == .managed,
-                              (try? String(contentsOfFile: container.wrapperPath + "/Contents/HarborManagedRuntime", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == container.id.uuidString else {
+                        guard RuntimeControl.hasManagedOwnership(container) else {
                             throw HarborError.protected("安装新软件请使用 Harbor 托管环境，避免改动关联游戏容器。已安装的 EXE 可以只导入启动入口。")
                         }
                         guard !busy else { throw HarborError.protected("安装前请先保存并退出这个环境中的 Windows 程序。Harbor 不会为安装而关闭它们。") }
                         try WindowsCommand.validateFile(file, installer: true)
                     } else if let app { try WindowsCommand.validate(app, container: container) }
                     let executable = try WindowsCommand.windowsPath(file, container: container)
-                    guard executable.lowercased() != "c:\\program files (x86)\\steam\\steam.exe" else { throw HarborError.invalid("Steam 请从「来源 → Steam → 接入设置」启动，以保留游戏库冲突检查和连接状态。") }
+                    guard executable.lowercased() != WrapperLayout.windowsSteamExecutable.lowercased() else { throw HarborError.invalid("Steam 请从「来源 → Steam → 接入设置」启动，以保留游戏库冲突检查和连接状态。") }
                     let working = try WindowsCommand.windowsPath(URL(fileURLWithPath: app?.workingDirectory ?? file.deletingLastPathComponent().path), container: container)
                     try FileManager.default.createDirectory(at: requests, withIntermediateDirectories: true)
                     let script = requests.appendingPathComponent(record.id.uuidString + ".cmd")

@@ -8,7 +8,7 @@ public struct NierDisplayProbeRequest: Sendable {
 
     public static func prepare(container: ContainerRecord, root: URL, source: URL) throws -> Self {
         let fm = FileManager.default
-        let compiler = URL(fileURLWithPath: container.prefix + "/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+        let compiler = URL(fileURLWithPath: container.layout.driveC + "/windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
         guard fm.isReadableFile(atPath: compiler.path) else {
             throw HarborError.unavailable("此环境缺少显示预检所需的 Wine Mono 编译器，未修改游戏配置。")
         }

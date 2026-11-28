@@ -17,7 +17,7 @@ public enum SteamScanner {
               letter.isASCII && letter.isLetter else { return nil }
         let tail = String(path.dropFirst(2)).split(separator: "\\").map(String.init)
         guard !tail.contains("..") else { return nil }
-        let driveLink = URL(fileURLWithPath: prefix + "/dosdevices/" + String(letter).lowercased() + ":")
+        let driveLink = URL(fileURLWithPath: WrapperLayout.dosDevices(in: prefix) + "/" + String(letter).lowercased() + ":")
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: driveLink.path) else { return nil }
         let root = target.hasPrefix("/") ? URL(fileURLWithPath: target) : driveLink.deletingLastPathComponent().appendingPathComponent(target)
         return tail.reduce(root.standardizedFileURL) { $0.appendingPathComponent($1) }.standardizedFileURL.path
@@ -40,7 +40,7 @@ public enum SteamScanner {
             let localPath = resolve(windowsPath: windowsPath, prefix: container.prefix)
             let online = localPath.map { fm.fileExists(atPath: $0 + "/steamapps") } ?? false
             let letter = String(windowsPath.prefix(1)).uppercased()
-            let mapped = try? fm.destinationOfSymbolicLink(atPath: container.prefix + "/dosdevices/" + letter.lowercased() + ":")
+            let mapped = try? fm.destinationOfSymbolicLink(atPath: container.layout.dosDevices + "/" + letter.lowercased() + ":")
             let cachedApps = folder["apps"]?.object ?? [:]
             let libID = container.id.uuidString + ":" + key
             result.libraries.append(LibraryRecord(id: libID, containerID: container.id, windowsPath: windowsPath, unixPath: localPath, drive: letter, mappedTarget: mapped, isOnline: online, registeredCount: cachedApps.keys.filter { !utilities.contains($0) }.count))

@@ -12,10 +12,11 @@ public struct ContainerRecord: Identifiable, Codable, Hashable, Sendable {
     public init(id: UUID = UUID(), name: String, wrapperPath: String, origin: ContainerOrigin = .linked, createdAt: Date = Date()) {
         self.id = id; self.name = name; self.wrapperPath = wrapperPath; self.origin = origin; self.createdAt = createdAt
     }
-    public var prefix: String { wrapperPath + "/Contents/SharedSupport/prefix" }
-    public var launcher: String { wrapperPath + "/Contents/MacOS/launcher" }
-    public var steamRoot: String { prefix + "/drive_c/Program Files (x86)/Steam" }
-    public var steamExecutable: String { steamRoot + "/Steam.exe" }
+    package var layout: WrapperLayout { WrapperLayout(wrapperPath: wrapperPath) }
+    public var prefix: String { layout.prefix }
+    public var launcher: String { layout.launcher }
+    public var steamRoot: String { layout.steamRoot }
+    public var steamExecutable: String { layout.steamExecutable }
     public var displayOrigin: String { origin == .linked ? "只读接入" : "Harbor 托管" }
     public var preparesSteam: Bool { purpose != .applications }
 }

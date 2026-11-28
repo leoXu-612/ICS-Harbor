@@ -62,7 +62,7 @@ public struct CatalogProcessMatcher {
 
     public init(games: [GameRecord], applications: [WindowsApplication], containers: [ContainerRecord]) {
         for container in containers {
-            let engine = Self.nativePath(container.wrapperPath + "/Contents/SharedSupport/wine")
+            let engine = Self.nativePath(container.layout.wineRoot)
             guard engine.hasPrefix("/"), engine != "/" else { continue }
             engines[container.id] = engine
             // Some wrappers link the loader rather than the entire engine.
@@ -79,7 +79,7 @@ public struct CatalogProcessMatcher {
         func aliases(_ hostPath: String, in owner: UUID) -> Set<String> {
             guard hostPath.hasPrefix("/"), let container = containers.first(where: { $0.id == owner }) else { return [] }
             if drives[owner] == nil {
-                let dos = URL(fileURLWithPath: container.prefix + "/dosdevices")
+                let dos = URL(fileURLWithPath: container.layout.dosDevices)
                 drives[owner] = ((try? FileManager.default.contentsOfDirectory(atPath: dos.path)) ?? []).compactMap { entry in
                     guard entry.count == 2, entry.last == ":", let letter = entry.first,
                           letter.isASCII && letter.isLetter else { return nil }

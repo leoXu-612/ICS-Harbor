@@ -15,7 +15,7 @@ extension AppModel {
         launchProgress.values.filter { $0.containerID == game.containerID && $0.appID == game.appID }.max { $0.startedAt < $1.startedAt }
     }
     nonisolated static func prepareSteamLaunch(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset, backupRoot: URL) throws {
-        guard FileManager.default.isExecutableFile(atPath: container.launcher), FileManager.default.fileExists(atPath: container.steamExecutable) else { throw HarborError.unavailable("尚未找到启动器或 Steam.exe，请先准备运行环境。") }
+        try LaunchPolicy.validateSteamRuntime(container)
         let libraries = SteamScanner.scan(container).libraries
         let native = NSHomeDirectory() + "/Library/Application Support/Steam/steamapps/libraryfolders.vdf"
         if let text = try? String(contentsOfFile: native, encoding: .utf8), !SteamScanner.nativeLibraryConflicts(libraries, nativeVDF: text).isEmpty {

@@ -125,7 +125,9 @@ import Observation
         notice = offlineCount > before ? "有游戏磁盘离线，未触发重新下载。连接后可再次刷新。" : "磁盘已重新连接，游戏库记录已刷新。"
     }
     func toggleFavorite(_ game: GameRecord) { if state.favorites.contains(game.id) { state.favorites.remove(game.id) } else { state.favorites.insert(game.id) }; save() }
-    func canCustomize(_ container: ContainerRecord) -> Bool { container.origin == .managed || runtimeAuthorized.contains(container.id) }
+    func canCustomize(_ container: ContainerRecord) -> Bool {
+        RuntimeControl.canCustomize(container, linkedAuthorized: runtimeAuthorized.contains(container.id))
+    }
     func originalRenderer(_ container: ContainerRecord) -> String {
         if let baseline = try? RuntimeControl.baseline(container, root: AppPaths.backups) { return RuntimeControl.rendererName(baseline) }
         return runtime[container.id]?.renderer ?? "待确认"
@@ -198,7 +200,7 @@ import Observation
         run(title: "准备 \(container.name)", executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
     }
     func openSteam(_ container: ContainerRecord) {
-        guard FileManager.default.fileExists(atPath: container.steamExecutable) else {
+        guard container.layout.hasSteam else {
             if container.origin == .managed { provision(container, installSteam: true) } else { errorMessage = "关联容器中未找到默认路径的 Steam.exe；请先在原容器中完成 Steam 安装。" }
             return
         }
@@ -225,8 +227,7 @@ import Observation
         } catch { failLaunch(activityID, reason: error.localizedDescription) }
     }
     func endManagedRuntime(_ container: ContainerRecord) {
-        guard container.origin == .managed,
-              (try? String(contentsOfFile: container.wrapperPath + "/Contents/HarborManagedRuntime", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == container.id.uuidString else { return }
+        guard RuntimeControl.hasManagedOwnership(container) else { return }
         guard Panels.confirm(title: "强制结束 \(container.name)？", message: "会关闭这个托管容器中的所有 Windows 程序，未保存的进度可能丢失。请先保存并退出游戏。其他容器不受影响。结束后才可切换图形预设。", action: "已保存，结束此环境") else { return }
         run(title: "结束托管环境", executable: container.launcher, arguments: ["WSS-wineserverkill"], success: "已请求结束此托管环境。请以容器页的实时进程状态为准。", requested: true)
     }

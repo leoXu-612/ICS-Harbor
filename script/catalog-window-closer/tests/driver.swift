@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import HarborCore
+@testable import Harbor
 
 @main enum Driver {
     static func main() async {

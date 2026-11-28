@@ -108,7 +108,7 @@ private struct TrafficScope: Sendable {
     var applicationPaths: [UUID: [UUID: String]] = [:]
     init(containers: [ContainerRecord], applications: [WindowsApplication]) {
         for container in containers {
-            engineRoots[container.id] = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine")
+            engineRoots[container.id] = URL(fileURLWithPath: container.layout.wineRoot)
                 .standardizedFileURL.resolvingSymlinksInPath().path
             var paths: [UUID: String] = [:]
             for application in applications where application.containerID == container.id {

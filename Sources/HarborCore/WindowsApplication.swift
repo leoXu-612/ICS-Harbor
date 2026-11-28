@@ -48,7 +48,7 @@ public enum WindowsCommand {
     }
     public static func windowsPath(_ url: URL, container: ContainerRecord) throws -> String {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
-        let dos = URL(fileURLWithPath: container.prefix + "/dosdevices")
+        let dos = URL(fileURLWithPath: container.layout.dosDevices)
         let letters = ((try? FileManager.default.contentsOfDirectory(atPath: dos.path)) ?? []).filter {
             $0.count == 2 && $0.last == ":" && $0.first?.isASCII == true && $0.first?.isLetter == true
         }.sorted { ($0 == "z:" ? "~" : $0) < ($1 == "z:" ? "~" : $1) }

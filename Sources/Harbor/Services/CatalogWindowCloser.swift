@@ -20,7 +20,7 @@ enum CatalogWindowCloser {
                   "rundll32.exe", "catalog-window-close.exe"].contains(name) else {
             throw HarborError.protected("只能关闭已匹配的游戏或应用主窗口。")
         }
-        let engine = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine")
+        let engine = URL(fileURLWithPath: container.layout.wineRoot)
             .resolvingSymlinksInPath()
         guard hostPID > 1, let birth = startTime(hostPID),
               Date(timeIntervalSince1970: Double(birth / 1_000_000) + Double(birth % 1_000_000) / 1_000_000) == expectedStartedAt,

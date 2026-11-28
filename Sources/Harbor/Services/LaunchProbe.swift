@@ -15,12 +15,12 @@ struct LaunchProbeTarget: Sendable {
 
 enum LaunchProbe {
     static func owns(_ pid: Int32, container: ContainerRecord) -> Bool {
-        let root = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().path + "/"
+        let root = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
         return executablePath(pid)?.hasPrefix(root) == true
     }
     static func steamClients(in c: ContainerRecord, containers: [ContainerRecord]) throws -> [Int32] {
-        let engine = URL(fileURLWithPath: c.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().standardizedFileURL
-        guard containers.filter({ URL(fileURLWithPath: $0.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().standardizedFileURL.path == engine.path }).count == 1 else {
+        let engine = URL(fileURLWithPath: c.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL
+        guard containers.filter({ URL(fileURLWithPath: $0.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL.path == engine.path }).count == 1 else {
             throw HarborError.unavailable("多个环境共用同一引擎路径，无法确定 Steam 会话归属。")
         }
         return try CatalogProcessProbe.processList().filter {
@@ -29,7 +29,7 @@ enum LaunchProbe {
     }
 
     private static func isSteamClientCommand(_ command: String) -> Bool {
-        command.replacingOccurrences(of: "/", with: "\\").lowercased() == "c:\\program files (x86)\\steam\\steam.exe"
+        command.replacingOccurrences(of: "/", with: "\\").lowercased() == WrapperLayout.windowsSteamExecutable.lowercased()
     }
     static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
         let entries = ProcessProbe.entries()
@@ -41,7 +41,7 @@ enum LaunchProbe {
         var results: [UUID: LaunchEvidence] = [:]
         for (id, target) in targets {
             let container = target.container
-            let engine = URL(fileURLWithPath: container.wrapperPath + "/Contents/SharedSupport/wine").resolvingSymlinksInPath().path + "/"
+            let engine = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
             let scoped = entries.filter { entry in paths[entry.pid]?.hasPrefix(engine) == true }
             let steam = scoped.first { isSteamClientCommand($0.command) }
             let steamFamily = scoped.filter {

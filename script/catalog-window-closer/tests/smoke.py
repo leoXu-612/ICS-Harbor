@@ -38,10 +38,7 @@ def lookup(path):
 with tempfile.TemporaryDirectory() as temp:
     tmp = Path(temp)
     driver = tmp / "driver"
-    subprocess.run(["swiftc", "-parse-as-library", "-I", build / "Modules", test / "driver.swift",
-                    repo / "Sources/Harbor/Support/AppPaths.swift",
-                    repo / "Sources/Harbor/Services/CatalogWindowCloser.swift", *sorted((build / "HarborCore.build").glob("*.o")),
-                    "-o", driver], check=True)
+    subprocess.run([test / "build-driver.sh", build, driver], check=True)
     (tmp / "Harbor_Harbor.bundle").symlink_to(build / "Harbor_Harbor.bundle")
     subprocess.run([test.parent / "build.sh", tmp / "fixture.exe", "tests/fixture.c"], check=True)
     case = Path(tempfile.mkdtemp(prefix="harbor-close-test-", dir=prefix / "drive_c"))

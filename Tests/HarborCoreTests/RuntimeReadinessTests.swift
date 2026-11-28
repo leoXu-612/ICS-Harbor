@@ -51,6 +51,27 @@ final class RuntimeReadinessTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: c.launcher)
         XCTAssertFalse(RuntimeInfo.read(c).applicationReady)
     }
+    func testStandaloneLaunchAndInstallationKeepTheirOwnReadinessGates() throws {
+        let managed = try fixture(purpose: nil); try complete(managed)
+        XCTAssertNoThrow(try LaunchPolicy.validateStandaloneRuntime(managed, installing: true))
+        XCTAssertFalse(RuntimeInfo.read(managed).hasSteam)
+
+        var linked = managed; linked.origin = .linked
+        XCTAssertFalse(RuntimeControl.hasManagedOwnership(linked))
+        XCTAssertNoThrow(try LaunchPolicy.validateStandaloneRuntime(linked, installing: false))
+        XCTAssertThrowsError(try LaunchPolicy.validateStandaloneRuntime(linked, installing: true)) {
+            guard case HarborError.unavailable("请先完成这个运行环境的准备。") = $0 else {
+                return XCTFail("Unexpected error: \($0)")
+            }
+        }
+
+        let wine = managed.wrapperPath + "/Contents/SharedSupport/wine/bin/wine"
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: wine)
+        XCTAssertFalse(RuntimeInfo.read(managed).applicationReady)
+        XCTAssertNoThrow(try LaunchPolicy.validateStandaloneRuntime(managed, installing: false))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: managed.launcher)
+        XCTAssertThrowsError(try LaunchPolicy.validateStandaloneRuntime(managed, installing: false))
+    }
     func testFailedProbeOrMissingCompletionMarkerCannotOfferInstall() throws {
         let c = try fixture(); try complete(c)
         try "failed".write(toFile: c.prefix + "/drive_c/harbor-ready.txt", atomically: true, encoding: .utf8)

@@ -8,8 +8,20 @@ public enum RuntimeControl {
     private static func canonical(_ container: ContainerRecord) -> String {
         URL(fileURLWithPath: container.wrapperPath).standardizedFileURL.resolvingSymlinksInPath().path
     }
+    static func markerMatches(at path: String, expected: String) -> Bool {
+        (try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == expected
+    }
+    package static func hasManagedOwnership(_ container: ContainerRecord) -> Bool {
+        container.origin == .managed && markerMatches(at: container.layout.managedMarker, expected: container.id.uuidString)
+    }
+    // Managed records can configure presets before provisioning. Baseline access verifies ownership.
+    package static func canCustomize(_ container: ContainerRecord, linkedAuthorized: @autoclosure () -> Bool) -> Bool {
+        container.origin == .managed || linkedAuthorized()
+    }
     public static func isAuthorized(_ container: ContainerRecord, root: URL) -> Bool {
-        if container.origin == .managed { return true }
+        canCustomize(container, linkedAuthorized: hasLinkedApproval(container, root: root))
+    }
+    private static func hasLinkedApproval(_ container: ContainerRecord, root: URL) -> Bool {
         let folder = directory(container, root: root)
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("approval.json")),
               let approval = try? JSONDecoder().decode(Approval.self, from: data),
@@ -24,7 +36,7 @@ public enum RuntimeControl {
         if isAuthorized(container, root: root) { return }
         let target = directory(container, root: root)
         guard !FileManager.default.fileExists(atPath: target.path) else { throw HarborError.protected("已有不匹配的授权备份，未覆盖。请先检查备份路径。") }
-        let source = try Data(contentsOf: URL(fileURLWithPath: container.wrapperPath + "/Contents/Info.plist"))
+        let source = try Data(contentsOf: container.layout.infoPlist)
         guard (try PropertyListSerialization.propertyList(from: source, format: nil)) is [String: Any] else { throw HarborError.invalid("环境配置不是有效的属性列表，未授权。") }
         let stage = target.deletingLastPathComponent().appendingPathComponent(".approval-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -38,10 +50,10 @@ public enum RuntimeControl {
     public static func baseline(_ container: ContainerRecord, root: URL) throws -> [String: Any] {
         let file: URL
         if container.origin == .managed {
-            guard (try? String(contentsOfFile: container.wrapperPath + "/Contents/HarborManagedRuntime", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == container.id.uuidString else {
+            guard hasManagedOwnership(container) else {
                 throw HarborError.protected("托管标记不匹配，未修改运行时。")
             }
-            file = URL(fileURLWithPath: container.wrapperPath + "/Contents/HarborBaseline.plist")
+            file = container.layout.managedBaseline
         } else {
             guard isAuthorized(container, root: root) else { throw HarborError.protected("关联环境尚未允许图形参数管理。请先确认并备份原始配置。") }
             file = directory(container, root: root).appendingPathComponent("baseline.plist")
@@ -62,7 +74,7 @@ public struct DXMTCapabilities: Sendable {
     public var forceSDR: Bool
     public var handleAltTab: Bool
     public static func read(_ container: ContainerRecord) -> DXMTCapabilities {
-        let root = container.wrapperPath + "/Contents/Frameworks/renderer/dxmt/wine/"
+        let root = container.layout.contents + "/Frameworks/renderer/dxmt/wine/"
         let files = ["x86_64-windows", "i386-windows"].compactMap { arch -> Data? in
             try? Data(contentsOf: URL(fileURLWithPath: root + arch + "/d3d11.dll"), options: .mappedIfSafe)
         }

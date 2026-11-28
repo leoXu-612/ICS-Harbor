@@ -101,6 +101,76 @@ final class PresetTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: container.wrapperPath + "/Contents/Info.plist")), original)
         XCTAssertEqual(try RuntimeControl.baseline(container, root: backups)["custom-user-key"] as? String, "keep")
     }
+    func testManagedEligibilityStillRequiresTheMatchingMarkerForBaselineWrites() throws {
+        let (container, backups, original) = try fixture(origin: .managed)
+        let marker = URL(fileURLWithPath: container.wrapperPath + "/Contents/HarborManagedRuntime")
+        let info = URL(fileURLWithPath: container.wrapperPath + "/Contents/Info.plist")
+        try FileManager.default.removeItem(at: marker)
+
+        XCTAssertTrue(RuntimeControl.isAuthorized(container, root: backups))
+        XCTAssertFalse(RuntimeControl.hasManagedOwnership(container))
+        XCTAssertThrowsError(try LaunchPolicy.apply(.init(renderer: .dxvk), container: container, backupRoot: backups, busy: false)) {
+            guard case HarborError.protected("托管标记不匹配，未修改运行时。") = $0 else {
+                return XCTFail("Unexpected error: \($0)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: info), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
+
+        try "\(container.id.uuidString)\nother".write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertFalse(RuntimeControl.hasManagedOwnership(container))
+        try "  \(container.id.uuidString)\r\n".write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertTrue(RuntimeControl.hasManagedOwnership(container))
+        XCTAssertEqual(try RuntimeControl.baseline(container, root: backups)["custom-user-key"] as? String, "keep")
+    }
+
+    func testLinkedMarkerDoesNotAuthorizeChangesOrRequireABaselineForInheritance() throws {
+        let (linked, backups, original) = try fixture()
+        let marker = URL(fileURLWithPath: linked.wrapperPath + "/Contents/HarborManagedRuntime")
+        try linked.id.uuidString.write(to: marker, atomically: true, encoding: .utf8)
+
+        XCTAssertFalse(RuntimeControl.isAuthorized(linked, root: backups))
+        XCTAssertFalse(RuntimeControl.hasManagedOwnership(linked))
+        XCTAssertNoThrow(try LaunchPolicy.apply(.init(), container: linked, backupRoot: backups, busy: true))
+        XCTAssertThrowsError(try LaunchPolicy.apply(.init(renderer: .dxvk), container: linked, backupRoot: backups, busy: false)) {
+            guard case HarborError.protected("未授权修改关联容器的图形配置。") = $0 else {
+                return XCTFail("Unexpected error: \($0)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: linked.wrapperPath + "/Contents/Info.plist")), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
+    }
+
+    func testLinkedApprovalBindsToTheCanonicalWrapperAndRequiresItsSavedBaseline() throws {
+        let (container, backups, original) = try fixture()
+        let fm = FileManager.default
+        let folder = backups.deletingLastPathComponent()
+        let actual = URL(fileURLWithPath: container.wrapperPath)
+        let alias = folder.appendingPathComponent("Alias Runtime.app")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: actual)
+        var linkedThroughAlias = container
+        linkedThroughAlias.wrapperPath = folder.path + "/./" + alias.lastPathComponent
+        try RuntimeControl.authorizeLinked(linkedThroughAlias, root: backups, busy: false)
+
+        let approvalDirectory = backups.appendingPathComponent("RuntimeControls/" + container.id.uuidString)
+        let approvalBytes = try Data(contentsOf: approvalDirectory.appendingPathComponent("approval.json"))
+        let approval = try XCTUnwrap(JSONSerialization.jsonObject(with: approvalBytes) as? [String: Any])
+        let baseline = approvalDirectory.appendingPathComponent("baseline.plist")
+        XCTAssertEqual(approval["wrapperPath"] as? String, actual.standardizedFileURL.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try Data(contentsOf: baseline), original)
+        XCTAssertTrue(RuntimeControl.isAuthorized(linkedThroughAlias, root: backups))
+        XCTAssertTrue(RuntimeControl.isAuthorized(container, root: backups))
+
+        let replacement = folder.appendingPathComponent("Other Runtime.app")
+        try fm.copyItem(at: actual, to: replacement)
+        try fm.removeItem(at: alias)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: replacement)
+        XCTAssertFalse(RuntimeControl.isAuthorized(linkedThroughAlias, root: backups))
+        XCTAssertTrue(RuntimeControl.isAuthorized(container, root: backups))
+        try fm.removeItem(at: baseline)
+        XCTAssertFalse(RuntimeControl.isAuthorized(container, root: backups))
+    }
+
     func testBusyAuthorizationAndRetargetedPathAreRejected() throws {
         let (container, backups, _) = try fixture()
         XCTAssertThrowsError(try RuntimeControl.authorizeLinked(container, root: backups, busy: true))

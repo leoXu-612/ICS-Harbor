@@ -8,17 +8,17 @@ public enum ContainerDiscovery {
         return roots.flatMap { root -> [ContainerRecord] in
             (try? fm.contentsOfDirectory(atPath: root))?.compactMap { entry in
                 let path = root + "/" + entry
-                guard entry.hasSuffix(".app"), found.insert(path).inserted,
-                      fm.fileExists(atPath: path + "/Contents/SharedSupport/prefix/drive_c/Program Files (x86)/Steam/Steam.exe"),
-                      fm.isExecutableFile(atPath: path + "/Contents/MacOS/launcher") else { return nil }
+                guard entry.hasSuffix(".app"), found.insert(path).inserted else { return nil }
+                let layout = WrapperLayout(wrapperPath: path)
+                guard layout.hasSteam, layout.hasExecutableLauncher else { return nil }
                 return ContainerRecord(name: String(entry.dropLast(4)), wrapperPath: path)
             } ?? []
         }
     }
     public static func validateWrapper(_ url: URL) throws -> ContainerRecord {
         let path = url.standardizedFileURL.path
-        guard url.pathExtension == "app", FileManager.default.isExecutableFile(atPath: path + "/Contents/MacOS/launcher"),
-              FileManager.default.fileExists(atPath: path + "/Contents/SharedSupport/wine/bin/wine") else {
+        let layout = WrapperLayout(wrapperPath: path)
+        guard url.pathExtension == "app", layout.hasExecutableLauncher, layout.wineExists else {
             throw HarborError.invalid("请选择 Sikarugir Wine 容器 .app，而不是 Mac 原生 Steam。")
         }
         return ContainerRecord(name: url.deletingPathExtension().lastPathComponent, wrapperPath: path)
@@ -33,23 +33,20 @@ public struct RuntimeInfo: Sendable {
     public var applicationReady: Bool
     public static func read(_ container: ContainerRecord) -> RuntimeInfo {
         let fm = FileManager.default
-        let dict = (try? Data(contentsOf: URL(fileURLWithPath: container.wrapperPath + "/Contents/Info.plist")))
+        let layout = container.layout
+        let dict = (try? Data(contentsOf: layout.infoPlist))
             .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] } ?? [:]
-        let renderer = (dict["D3DMETAL"] as? NSNumber)?.boolValue == true ? "D3DMetal" : (dict["DXVK"] as? NSNumber)?.boolValue == true ? "DXVK" : "DXMT"
-        let version = (try? String(contentsOfFile: container.wrapperPath + "/Contents/SharedSupport/wine/version", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let initialized = fm.fileExists(atPath: container.prefix + "/system.reg")
-        func marker(_ path: String, equals expected: String) -> Bool {
-            (try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) == expected
-        }
+        let version = (try? String(contentsOfFile: layout.wineRoot + "/version", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initialized = fm.fileExists(atPath: layout.prefix + "/system.reg")
         let ready = container.origin == .managed && initialized
-            && fm.isExecutableFile(atPath: container.launcher)
-            && fm.isExecutableFile(atPath: container.wrapperPath + "/Contents/SharedSupport/wine/bin/wine")
-            && fm.isReadableFile(atPath: container.prefix + "/drive_c/windows/system32/cmd.exe")
-            && marker(container.wrapperPath + "/Contents/HarborManagedRuntime", equals: container.id.uuidString)
-            && marker(container.prefix + "/.harbor-profile-ready", equals: "profile-ready-v1")
-            && marker(container.prefix + "/drive_c/harbor-ready.txt", equals: "HARBOR_WIN32_OK")
-            && (container.purpose != .applications || marker(container.prefix + "/drive_c/harbor-cjk-ready.txt", equals: "harbor-cjk-v1"))
-        return RuntimeInfo(engine: version ?? "引擎尚未准备", renderer: dict.isEmpty ? "尚未配置" : renderer, hasSteam: fm.fileExists(atPath: container.steamExecutable), initialized: initialized, applicationReady: ready)
+            && layout.hasExecutableLauncher
+            && fm.isExecutableFile(atPath: layout.wineExecutable)
+            && fm.isReadableFile(atPath: layout.driveC + "/windows/system32/cmd.exe")
+            && RuntimeControl.hasManagedOwnership(container)
+            && RuntimeControl.markerMatches(at: layout.prefix + "/.harbor-profile-ready", expected: "profile-ready-v1")
+            && RuntimeControl.markerMatches(at: layout.driveC + "/harbor-ready.txt", expected: "HARBOR_WIN32_OK")
+            && (container.purpose != .applications || RuntimeControl.markerMatches(at: layout.driveC + "/harbor-cjk-ready.txt", expected: "harbor-cjk-v1"))
+        return RuntimeInfo(engine: version ?? "引擎尚未准备", renderer: dict.isEmpty ? "尚未配置" : RuntimeControl.rendererName(dict), hasSteam: layout.hasSteam, initialized: initialized, applicationReady: ready)
     }
 }
 
@@ -113,7 +110,8 @@ public enum DriveMapper {
         }
         let resolved = target.standardizedFileURL.resolvingSymlinksInPath()
         guard resolved.path != "/", FileManager.default.fileExists(atPath: resolved.path) else { throw HarborError.unavailable("目标磁盘尚未挂载。") }
-        let link = container.prefix + "/dosdevices/" + letter.lowercased() + ":"
+        let dosDevices = container.layout.dosDevices
+        let link = dosDevices + "/" + letter.lowercased() + ":"
         let fm = FileManager.default
         if let old = try? fm.destinationOfSymbolicLink(atPath: link) {
             let actual = old.hasPrefix("/") ? URL(fileURLWithPath: old) : URL(fileURLWithPath: link).deletingLastPathComponent().appendingPathComponent(old)
@@ -121,7 +119,7 @@ public enum DriveMapper {
             throw HarborError.protected("\(letter.uppercased()): 已指向 \(old)。为保护原配置，不自动替换。")
         }
         guard !fm.fileExists(atPath: link) else { throw HarborError.protected("盘符位置已有文件，未覆盖。") }
-        guard fm.fileExists(atPath: container.prefix + "/dosdevices") else { throw HarborError.unavailable("容器尚未初始化。") }
+        guard fm.fileExists(atPath: dosDevices) else { throw HarborError.unavailable("容器尚未初始化。") }
         try fm.createSymbolicLink(atPath: link, withDestinationPath: resolved.path)
     }
     public static func target(for binding: DriveBinding, volumes: [MountedVolume]) -> URL? {
