@@ -1,48 +1,5 @@
 import SwiftUI
 import AppKit
-import HarborCore
-
-// ============================================================================
-// 兼容适配层（0.5.x）
-// 旧视图仍调用 Surface / Pill / PageHeading / EmptyState 等名字；
-// 这里把它们转发到 CDS 控件层，换取全站一致的表面、排版与动效。
-// 品牌色 harbor / harborAction / 状态色由 CDSTokens.swift 统一给出。
-// ============================================================================
-
-enum HarborMotion {
-    static func feedback(reduced: Bool) -> Animation {
-        reduced ? .linear(duration: 0) : CDSMotion.snappy
-    }
-}
-
-struct Surface<Content: View>: View {
-    var padding: CGFloat = CDSSpacing.roomy
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        CDSSurface(level: .two, radius: CDSRadius.xl, padding: padding) { content }
-    }
-}
-
-struct Pill: View {
-    var title: String
-    var symbol: String? = nil
-    var color: Color = CDSColor.textSecondary
-
-    var body: some View {
-        CDSPill(title: title, symbol: symbol, color: color)
-    }
-}
-
-struct PageHeading: View {
-    var eyebrow: String = ""
-    var title: String
-    var subtitle: String
-
-    var body: some View {
-        CDSPageHeader(title: title, subtitle: subtitle)
-    }
-}
 
 struct LocalArtwork: View {
     var path: String?
@@ -72,15 +29,5 @@ struct LocalArtwork: View {
         guard let image = NSImage(contentsOfFile: path) else { return nil }
         storage.setObject(image, forKey: path as NSString)
         return image
-    }
-}
-
-struct EmptyState: View {
-    var symbol: String
-    var title: String
-    var message: String
-
-    var body: some View {
-        CDSIntro(symbol: symbol, title: title, message: message)
     }
 }

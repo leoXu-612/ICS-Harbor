@@ -32,7 +32,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     navGroup("资料库", items: [.library])
-                    navGroup("来源", items: [.steam, .local, .epic, .gog])
+                    navGroup("来源", items: CatalogSource.allCases.map(AppSection.source))
                     navGroup("管理", items: [.containers, .activity])
                     navGroup("帮助", items: [.guide, .presets])
                 }
@@ -86,7 +86,7 @@ struct ContentView: View {
                     ) {
                         model.navigate(item)
                     }
-                    if item == .steam, model.installedSteamEnvironments.count == 1,
+                    if item == .source(.steam), model.installedSteamEnvironments.count == 1,
                        let container = model.installedSteamEnvironments.first {
                         SteamPowerToggle(model: model, container: container, compact: true)
                             .padding(.trailing, 3)
@@ -102,7 +102,7 @@ struct ContentView: View {
 
             if !model.conflictingLibraries.isEmpty {
                 Button {
-                    model.section = .containers
+                    model.navigate(.containers)
                 } label: {
                     HStack(spacing: 6) {
                         CDSStatusDot(kind: .fault, size: 5)
@@ -154,7 +154,8 @@ struct ContentView: View {
     private var detail: some View {
         VStack(spacing: 0) {
             if let progress = model.currentLaunch, model.section != .activity,
-               !(catalogVisible && progress.applicationID != nil && progress.applicationID == model.selectedApplicationID) {
+               !(catalogVisible && progress.applicationID != nil
+                 && progress.applicationID.map(CatalogRecord.ID.local) == model.selectedCatalogID) {
                 LaunchProgressView(model: model, progress: progress, compact: true)
                     .padding(.horizontal, CDSSpacing.page)
                     .padding(.top, 16)
@@ -171,8 +172,7 @@ struct ContentView: View {
             Group {
                 switch model.section {
                 case .library: UnifiedCatalogView(model: model, source: nil)
-                case .steam, .local, .epic, .gog:
-                    if let source = model.section.source { sourcePage(source) }
+                case .source(let source): sourcePage(source)
                 case .containers: ContainersView(model: model)
                 case .presets: PresetsView(model: model)
                 case .activity: ActivityView(model: model)
@@ -189,7 +189,7 @@ struct ContentView: View {
                         .foregroundStyle(CDSColor.textSecondary)
                         .lineLimit(2)
                     Spacer()
-                    Button("查看进度") { model.section = .activity }
+                    Button("查看进度") { model.navigate(.activity) }
                         .cdsButton(.ghost, size: .xs)
                 }
                 .padding(.horizontal, CDSSpacing.roomy)
@@ -209,7 +209,7 @@ struct ContentView: View {
                 .help("重新读取环境与磁盘状态")
                 .disabled(model.isRefreshing)
 
-                Button { model.section = .guide } label: {
+                Button { model.navigate(.guide) } label: {
                     Label("使用指南", systemImage: "questionmark.circle")
                 }
                 .labelStyle(.titleAndIcon)
@@ -235,14 +235,14 @@ struct ContentView: View {
     }
 
     private var catalogVisible: Bool {
-        model.section == .library || (model.section.source?.isAvailable == true && !model.sourceSettingsVisible)
+        model.section == .library || (model.section.catalogSource?.isAvailable == true && !model.sourceSettingsVisible)
     }
 
     private func sidebarNote(_ section: AppSection) -> String? {
         switch section {
-        case .steam: String(model.games.count)
-        case .local: String(model.applications.count)
-        case .epic, .gog: "规划中"
+        case .source(.steam): String(model.games.count)
+        case .source(.local): String(model.applications.count)
+        case .source(let source) where !source.isAvailable: "规划中"
         case .activity: model.pendingLaunchCount > 0 ? String(model.pendingLaunchCount) : nil
         default: nil
         }
@@ -264,7 +264,7 @@ struct ContentView: View {
             .padding(.horizontal, 22)
             .frame(height: 51)
             CDSHairline()
-            if model.sourceSettingsVisible || !source.isAvailable {
+            if !catalogVisible {
                 SourceManagementView(model: model, source: source)
             } else {
                 UnifiedCatalogView(model: model, source: source)

@@ -57,7 +57,7 @@ final class IndexEditingTests: XCTestCase {
         XCTAssertEqual(reloaded.applications, [app])
         XCTAssertEqual(reloaded.favorites, [app.catalogKey])
         XCTAssertEqual(reloaded.contentKinds, [app.catalogKey: .game])
-        XCTAssertEqual(model.selectedApplicationID, app.id)
+        XCTAssertEqual(model.selectedCatalogID, .local(app.id))
     }
 
     @MainActor
@@ -72,8 +72,7 @@ final class IndexEditingTests: XCTestCase {
         let original = try Data(contentsOf: store.stateURL)
         let model = AppModel(store: store)
         try FileManager.default.createDirectory(at: store.backupURL, withIntermediateDirectories: false)
-        model.navigate(.steam)
-        model.selectedGameID = game.id
+        model.navigate(.source(.steam), selecting: .steam(game.id))
         model.showCreate = true
 
         let exe = target.appendingPathComponent("tool.exe")
@@ -95,8 +94,8 @@ final class IndexEditingTests: XCTestCase {
         XCTAssertEqual(model.state.presets, state.presets)
         XCTAssertEqual(model.state.previousPresets, state.previousPresets)
         XCTAssertEqual(model.state.containers, [container])
-        XCTAssertEqual(model.selectedGameID, game.id)
-        XCTAssertEqual(model.section, .steam)
+        XCTAssertEqual(model.selectedCatalogID, .steam(game.id))
+        XCTAssertEqual(model.section, .source(.steam))
         XCTAssertTrue(model.showCreate)
         XCTAssertFalse(model.isWorking)
         XCTAssertNil(model.notice)

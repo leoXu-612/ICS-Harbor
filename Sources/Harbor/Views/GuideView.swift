@@ -30,7 +30,7 @@ struct GuideView: View {
                     VStack(alignment: .leading, spacing: CDSSpacing.base) {
                         help("想打开或退出 Steam",
                              "点击侧栏 Steam 旁的开关。多个 Steam 环境可在来源页选择。退出前先保存并关闭游戏；关闭 Harbor 本身不会结束 Windows 程序。",
-                             destination: .steam, action: "管理 Steam")
+                             destination: .source(.steam), action: "管理 Steam")
                         help("不知道是在加载还是卡住",
                              "“启动记录”显示已确认的检查点和等待时间。没有新状态时会提示等待较久；“停止跟踪”不会强杀程序。",
                              destination: .activity, action: "查看启动记录")
@@ -91,9 +91,15 @@ struct GuideView: View {
                 .cdsType(11)
                 .foregroundStyle(CDSColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action) { if let source = destination.source { model.openSourceSettings(source) } else { model.navigate(destination) } }
-                .cdsButton(.ghost, size: .xs)
-                .padding(.top, 1)
+            Button(action) {
+                if case .source(let source) = destination {
+                    model.openSourceSettings(source)
+                } else {
+                    model.navigate(destination)
+                }
+            }
+            .cdsButton(.ghost, size: .xs)
+            .padding(.top, 1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(CDSSpacing.base)

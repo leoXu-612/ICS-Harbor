@@ -37,7 +37,7 @@ struct ContainersView: View {
 
                 CDSHairline().padding(.top, 4)
 
-                Button("不确定该怎么做？查看使用指南", systemImage: "questionmark.circle") { model.section = .guide }
+                Button("不确定该怎么做？查看使用指南", systemImage: "questionmark.circle") { model.navigate(.guide) }
                     .cdsButton(.ghost, size: .sm)
             }
             .padding(CDSSpacing.page)

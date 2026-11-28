@@ -88,8 +88,7 @@ struct EnvironmentCard: View {
                 DisclosureGroup("Steam 条目 · \(games.count)") {
                     ForEach(games) { game in
                         contentRow(game.name, symbol: "gamecontroller", detail: game.availability.title) {
-                            model.navigate(.steam)
-                            model.selectedGameID = game.id
+                            model.navigate(.source(.steam), selecting: .steam(game.id))
                         }
                     }
                 }
@@ -98,8 +97,7 @@ struct EnvironmentCard: View {
                 DisclosureGroup("本地入口 · \(apps.count)") {
                     ForEach(apps) { app in
                         contentRow(app.name, symbol: "macwindow", detail: "本地导入") {
-                            model.navigate(.local)
-                            model.selectedApplicationID = app.id
+                            model.navigate(.source(.local), selecting: .local(app.id))
                         }
                     }
                 }

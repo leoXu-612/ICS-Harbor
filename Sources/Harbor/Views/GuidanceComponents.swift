@@ -148,7 +148,7 @@ struct ApplicationSetupView: View {
                 Button("已有 EXE？直接添加") { model.addApplication() }
                     .cdsButton(.outline, size: .md)
                     .disabled(model.state.containers.isEmpty)
-                Button("查看完整指南") { model.section = .guide }
+                Button("查看完整指南") { model.navigate(.guide) }
                     .cdsButton(.ghost, size: .md)
             }
 

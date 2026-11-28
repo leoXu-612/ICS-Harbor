@@ -18,14 +18,13 @@ import Observation
     var notice: String?
     var sourceSettingsVisible = false
     var section: AppSection = .library
-    var selectedGameID: String?
+    var selectedCatalogID: CatalogRecord.ID?
     var showCreate = false
     var creationPurpose: ContainerPurpose = .applications
     var preferredInstallContainerID: UUID?
     var showBind = false
     var showAddApplication = false
     var showInstallApplication = false
-    var selectedApplicationID: UUID?
     var editingApplication: WindowsApplication?
     var isRefreshing = false
     var activeTaskID: UUID?
@@ -85,7 +84,6 @@ import Observation
         catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
     }
 
-    var selectedGame: GameRecord? { games.first { $0.id == selectedGameID } }
     var readyCount: Int { games.filter { $0.availability == .ready }.count }
     var offlineCount: Int { games.filter { $0.availability == .offline }.count }
     var isWorking: Bool { activeTaskID != nil }
@@ -256,7 +254,7 @@ import Observation
         guard !isWorking, pendingLaunch(in: container.id) == nil, !ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) else { errorMessage = "请先结束此容器的运行任务，再移除记录。"; return }
         guard Panels.confirm(title: "从 Harbor 移除 \(container.name)？", message: "只移除列表记录和 Harbor 的应用入口、游戏预设、收藏、磁盘绑定。容器文件、应用、游戏和存档全部保留；之后可重新关联。", action: "移除记录，保留文件") else { return }
         guard editIndex({ $0.removeContainer(container.id) }) else { return }
-        selectedGameID = nil
+        if case .steam = selectedCatalogID { selectedCatalogID = nil }
         notice = "记录已移除，原文件保留在原位置。"
         Task { await refresh() }
     }

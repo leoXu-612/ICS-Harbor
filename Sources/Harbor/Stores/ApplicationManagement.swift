@@ -3,7 +3,6 @@ import HarborCore
 
 extension AppModel {
     var applications: [WindowsApplication] { state.applications ?? [] }
-    var selectedApplication: WindowsApplication? { applications.first { $0.id == selectedApplicationID } }
     func addApplication() { editingApplication = nil; showAddApplication = true }
     func editApplication(_ app: WindowsApplication) { editingApplication = app; showAddApplication = true }
     @discardableResult func saveApplication(_ app: WindowsApplication) -> Bool {
@@ -17,14 +16,14 @@ extension AppModel {
                 values.append(app)
             }
             guard editIndex({ $0.applications = values }) else { return false }
-            navigate(.library); selectedApplicationID = app.id
+            navigate(.library, selecting: .local(app.id))
             notice = "已保存应用入口，未复制或移动程序文件。"; return true
         } catch { errorMessage = error.localizedDescription; return false }
     }
     func forgetApplication(_ app: WindowsApplication) {
         guard Panels.confirm(title: "移除 \(app.name) 的入口？", message: "只移除 Harbor 中的启动记录，程序、文档与设置全部保留。这不是卸载。", action: "移除入口") else { return }
         guard editIndex({ $0.removeApplication(app) }) else { return }
-        selectedApplicationID = nil
+        if case .local = selectedCatalogID { selectedCatalogID = nil }
     }
     func applicationProgress(_ app: WindowsApplication) -> LaunchProgress? {
         launchProgress.values.filter { $0.applicationID == app.id }.max { $0.startedAt < $1.startedAt }

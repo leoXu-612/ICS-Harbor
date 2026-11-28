@@ -1,14 +1,6 @@
 import SwiftUI
 import HarborCore
 
-struct ApplicationsView: View {
-    let model: AppModel
-
-    var body: some View {
-        UnifiedCatalogView(model: model, source: .local)
-    }
-}
-
 struct CatalogApplicationInspector: View {
     let model: AppModel
     let app: WindowsApplication
@@ -23,7 +15,7 @@ struct CatalogApplicationInspector: View {
                     WindowsApplicationIcon(executablePath: app.executablePath)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(app.name).cdsType(18, .semibold).fixedSize(horizontal: false, vertical: true)
-                        Text(model.container(app.containerID)?.name ?? "环境不可用")
+                        Text(entry.environment)
                             .cdsType(11).foregroundStyle(CDSColor.textSecondary)
                     }
                     Spacer(minLength: 0)
@@ -281,7 +273,7 @@ struct InstallApplicationView: View {
                     if let file, let id = containerID, let container = model.container(id) {
                         dismiss()
                         model.installApplication(file, container: container)
-                        model.navigate(.local)
+                        model.navigate(.source(.local))
                     }
                 }
                 .cdsButton(.primary, size: .md)

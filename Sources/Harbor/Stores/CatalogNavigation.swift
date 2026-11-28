@@ -1,9 +1,8 @@
 import SwiftUI
 import HarborCore
 
-enum CatalogSource: String, CaseIterable, Identifiable {
+enum CatalogSource: CaseIterable, Hashable {
     case steam, local, epic, gog
-    var id: Self { self }
     var title: String { switch self {
     case .steam: "Steam"
     case .local: "本地导入"
@@ -19,42 +18,45 @@ enum CatalogSource: String, CaseIterable, Identifiable {
     var isAvailable: Bool { self == .steam || self == .local }
 }
 
-enum AppSection: String, CaseIterable, Identifiable {
-    case library, steam, local, epic, gog, containers, presets, activity, guide
+enum AppSection: Hashable, Identifiable {
+    case library, containers, presets, activity, guide
+    case source(CatalogSource)
+
     var id: Self { self }
-    var source: CatalogSource? { CatalogSource(rawValue: rawValue) }
+    var catalogSource: CatalogSource? {
+        if case .source(let source) = self { return source }
+        return nil
+    }
     var title: String {
-        if let source { return source.title }
         switch self {
+        case .source(let source): return source.title
         case .library: return "全部内容"
         case .containers: return "运行环境"
         case .presets: return "参数说明"
         case .activity: return "任务与诊断"
         case .guide: return "使用指南"
-        default: return rawValue
         }
     }
     var symbol: String {
-        if let source { return source.symbol }
         switch self {
+        case .source(let source): return source.symbol
         case .library: return "square.grid.2x2"
         case .containers: return "square.3.layers.3d"
         case .activity: return "waveform.path.ecg"
         case .guide: return "book"
-        default: return "slider.horizontal.3"
+        case .presets: return "slider.horizontal.3"
         }
     }
 }
 
 extension AppModel {
-    func navigate(_ target: AppSection) {
-        sourceSettingsVisible = target.source.map { !$0.isAvailable } ?? false
+    func navigate(_ target: AppSection, selecting selection: CatalogRecord.ID? = nil) {
+        sourceSettingsVisible = target.catalogSource?.isAvailable == false
         section = target
-        selectedGameID = nil; selectedApplicationID = nil
+        selectedCatalogID = selection
     }
     func openSourceSettings(_ source: CatalogSource) {
-        guard let target = AppSection(rawValue: source.rawValue) else { return }
-        navigate(target)
+        navigate(.source(source))
         sourceSettingsVisible = true
     }
 

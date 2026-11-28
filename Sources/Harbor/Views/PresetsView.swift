@@ -120,8 +120,7 @@ struct PresetsView: View {
 
     private func presetRow(_ game: GameRecord) -> some View {
         Button {
-            model.navigate(.library)
-            model.selectedGameID = game.id
+            model.navigate(.library, selecting: .steam(game.id))
         } label: {
             HStack(spacing: CDSSpacing.snug) {
                 LocalArtwork(path: game.coverPath)

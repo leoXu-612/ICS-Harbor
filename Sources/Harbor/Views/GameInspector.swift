@@ -13,7 +13,6 @@ struct GameInspector: View {
     private var isLinked: Bool { container?.origin != .managed }
     private var progress: LaunchProgress? { model.progress(for: game) }
     private var conflict: Bool { container.map { model.hasLibraryConflict($0) } ?? false }
-    private var favored: Bool { model.state.favorites.contains(game.id) }
     private var storageName: String {
         if let path = game.installDirectory,
            let volume = model.volumes.first(where: { path.hasPrefix($0.path + "/") }) {
@@ -39,9 +38,9 @@ struct GameInspector: View {
                         }
                         Spacer(minLength: 4)
                         Button { model.toggleFavorite(game) } label: {
-                            Image(systemName: favored ? "star.fill" : "star")
+                            Image(systemName: entry.favorite ? "star.fill" : "star")
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(favored ? CDSColor.clay : CDSColor.textMuted)
+                                .foregroundStyle(entry.favorite ? CDSColor.clay : CDSColor.textMuted)
                         }
                         .buttonStyle(.plain)
                         .help("切换收藏")
@@ -67,7 +66,7 @@ struct GameInspector: View {
                             .cdsType(10.5)
                             .foregroundStyle(CDSColor.fault)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("查看库冲突") { model.section = .containers }
+                        Button("查看库冲突") { model.navigate(.containers) }
                             .cdsButton(.ghost, size: .xs)
                     } else if case .launch = entry.action {
                         Text("需要时会自动打开 Steam。启动后可在“任务与诊断”查看每个阶段。")

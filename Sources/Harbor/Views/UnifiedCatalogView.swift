@@ -14,9 +14,9 @@ struct UnifiedCatalogView: View {
     var body: some View {
         let entries = sourceEntries
         let rows = entries.filter(filter.includes).sorted(using: sort)
-        let selected = visibleSelection(rows)
-        let selectionState = SelectionState(game: model.selectedGameID, app: model.selectedApplicationID,
-                                            visible: rows.map(\.id), keyWindow: activeState == .key)
+        let selectedID = model.selectedCatalogID
+        let selected = selectedID.flatMap { id in rows.first { $0.id == id } }
+        let selectionState = SelectionState(id: selectedID, isVisible: selected != nil, isKeyWindow: activeState == .key)
         GeometryReader { geometry in
             let sideBySide = geometry.size.width >= 710
             HStack(spacing: 0) {
@@ -27,7 +27,7 @@ struct UnifiedCatalogView: View {
                         Divider()
                         if !rows.isEmpty {
                             UnifiedCatalogTable(model: model, rows: rows,
-                                                selection: Binding(get: { selected?.id }, set: select),
+                                                selection: Binding(get: { selected?.id }, set: { model.selectedCatalogID = $0 }),
                                                 sort: $sort)
                         } else {
                             CatalogEmptyView(model: model, source: source, hasEntries: !entries.isEmpty,
@@ -48,11 +48,11 @@ struct UnifiedCatalogView: View {
         .focusedSceneValue(\.selectedCatalogEntry, selected)
         .background(CDSColor.surface1)
         .sheet(isPresented: $showTraffic) { CatalogTrafficSheet(model: model, application: nil) }
-        .onChange(of: selectionState, initial: true) { old, current in
+        .onChange(of: selectionState, initial: true) { _, current in
             // Other windows can have different filters on this shared AppModel.
-            guard current.keyWindow else { return }
-            let preferLocal = current.app != nil && (current.app != old.app || source == .local)
-            select(visibleSelection(rows, preferLocal: preferLocal)?.id)
+            guard current.isKeyWindow, !current.isVisible, let id = current.id,
+                  model.selectedCatalogID == id else { return }
+            model.selectedCatalogID = nil
         }
         .task(id: fileCheck) {
             let paths = fileCheck.paths
@@ -81,34 +81,9 @@ struct UnifiedCatalogView: View {
     }
 
     private struct SelectionState: Equatable {
-        let game: String?
-        let app: UUID?
-        let visible: [CatalogRecord.ID]
-        let keyWindow: Bool
-    }
-
-    private func visibleSelection(_ rows: [UnifiedCatalogEntry], preferLocal: Bool = false) -> UnifiedCatalogEntry? {
-        let steam = model.selectedGameID.map(CatalogRecord.ID.steam)
-        let local = model.selectedApplicationID.map(CatalogRecord.ID.local)
-        let ids = preferLocal ? [local, steam] : [steam, local]
-        for case let id? in ids {
-            if let entry = rows.first(where: { $0.id == id }) { return entry }
-        }
-        return nil
-    }
-
-    private func select(_ id: CatalogRecord.ID?) {
-        switch id {
-        case .steam(let gameID):
-            if model.selectedApplicationID != nil { model.selectedApplicationID = nil }
-            if model.selectedGameID != gameID { model.selectedGameID = gameID }
-        case .local(let appID):
-            if model.selectedGameID != nil { model.selectedGameID = nil }
-            if model.selectedApplicationID != appID { model.selectedApplicationID = appID }
-        case nil:
-            if model.selectedGameID != nil { model.selectedGameID = nil }
-            if model.selectedApplicationID != nil { model.selectedApplicationID = nil }
-        }
+        let id: CatalogRecord.ID?
+        let isVisible: Bool
+        let isKeyWindow: Bool
     }
 
     private func inspector(_ entry: UnifiedCatalogEntry) -> some View {
@@ -128,7 +103,7 @@ struct UnifiedCatalogView: View {
                 .fixedSize()
                 .accessibilityLabel("收藏与分类")
                 .help("收藏与分类")
-                Button { select(nil) } label: {
+                Button { model.selectedCatalogID = nil } label: {
                     Image(systemName: "sidebar.trailing")
                 }
                 .buttonStyle(.borderless)
