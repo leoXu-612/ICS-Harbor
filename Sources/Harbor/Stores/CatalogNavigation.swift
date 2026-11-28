@@ -63,13 +63,13 @@ extension AppModel {
     func setContentKind(_ kind: CatalogKind, for game: GameRecord) { classify(kind, key: game.id, fallback: .game) }
     func setContentKind(_ kind: CatalogKind, for app: WindowsApplication) { classify(kind, key: app.catalogKey, fallback: .application) }
     private func classify(_ kind: CatalogKind, key: String, fallback: CatalogKind) {
-        let previous = state.contentKinds
-        state.classify(key, as: kind, default: fallback)
-        if !save() { state.contentKinds = previous }
+        editIndex { $0.classify(key, as: kind, default: fallback) }
     }
-    func toggleFavorite(_ app: WindowsApplication) {
-        let old = state.favorites
-        if !state.favorites.insert(app.catalogKey).inserted { state.favorites.remove(app.catalogKey) }
-        if !save() { state.favorites = old }
+    func toggleFavorite(_ game: GameRecord) { toggleFavorite(key: game.id) }
+    func toggleFavorite(_ app: WindowsApplication) { toggleFavorite(key: app.catalogKey) }
+    private func toggleFavorite(key: String) {
+        editIndex { candidate in
+            if !candidate.favorites.insert(key).inserted { candidate.favorites.remove(key) }
+        }
     }
 }

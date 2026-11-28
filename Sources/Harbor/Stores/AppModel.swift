@@ -41,7 +41,7 @@ import Observation
     var containerSignals: [UUID: LaunchEvidence] = [:]
     var focusedLaunchID: UUID?
     var lastRefreshedAt: Date?
-    @ObservationIgnored private let store = StateStore(root: AppPaths.root)
+    @ObservationIgnored private let store: StateStore
     @ObservationIgnored private var canPersist = true
     @ObservationIgnored private var activeProcess: Process?
     @ObservationIgnored private var requestProcesses: [UUID: Process] = [:]
@@ -52,10 +52,10 @@ import Observation
     @ObservationIgnored private var refreshTimer: Timer?
     @ObservationIgnored private let logger = Logger(subsystem: "local.harbor.desktop", category: "workflow")
 
-    init() {
+    convenience init() {
+        let store = StateStore(root: AppPaths.root)
         let firstRun = !FileManager.default.fileExists(atPath: store.stateURL.path)
-        do { state = try store.load() }
-        catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
+        self.init(store: store)
         if canPersist {
             state.interruptActivities()
             if firstRun { state.containers.append(contentsOf: ContainerDiscovery.discover()) }
@@ -79,6 +79,12 @@ import Observation
         Task { await refresh() }
     }
 
+    init(store: StateStore) {
+        self.store = store
+        do { state = try store.load() }
+        catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
+    }
+
     var selectedGame: GameRecord? { games.first { $0.id == selectedGameID } }
     var readyCount: Int { games.filter { $0.availability == .ready }.count }
     var offlineCount: Int { games.filter { $0.availability == .offline }.count }
@@ -87,8 +93,20 @@ import Observation
     func preset(_ id: String) -> GamePreset { state.presets[id] ?? .init() }
 
     @discardableResult func save() -> Bool {
+        canPersist && writeState(state)
+    }
+
+    @discardableResult func editIndex(_ edit: (inout AppState) -> Void) -> Bool {
         guard canPersist else { return false }
-        do { try store.save(state); return true } catch { errorMessage = "无法保存 Harbor 配置：\(error.localizedDescription)"; return false }
+        var candidate = state
+        edit(&candidate)
+        guard writeState(candidate) else { return false }
+        state = candidate
+        return true
+    }
+
+    private func writeState(_ candidate: AppState) -> Bool {
+        do { try store.save(candidate); return true } catch { errorMessage = "无法保存 Harbor 配置：\(error.localizedDescription)"; return false }
     }
     func refresh() async {
         guard !isRefreshing else { return }; isRefreshing = true
@@ -124,7 +142,6 @@ import Observation
         guard offlineCount != before else { return }
         notice = offlineCount > before ? "有游戏磁盘离线，未触发重新下载。连接后可再次刷新。" : "磁盘已重新连接，游戏库记录已刷新。"
     }
-    func toggleFavorite(_ game: GameRecord) { if state.favorites.contains(game.id) { state.favorites.remove(game.id) } else { state.favorites.insert(game.id) }; save() }
     func canCustomize(_ container: ContainerRecord) -> Bool {
         RuntimeControl.canCustomize(container, linkedAuthorized: runtimeAuthorized.contains(container.id))
     }
@@ -156,24 +173,30 @@ import Observation
                 try DXMTCapabilities.read(container).validate(value, renderer: RuntimeControl.effectiveRenderer(value, baseline: baseline))
             } catch { errorMessage = error.localizedDescription; return false }
         }
-        let old = state.presets[game.id], oldPrevious = state.previousPresets[game.id]
-        state.previousPresets[game.id] = preset(game.id)
-        state.presets[game.id] = value
-        guard save() else { state.presets[game.id] = old; state.previousPresets[game.id] = oldPrevious; return false }
+        let saved = editIndex { candidate in
+            candidate.previousPresets[game.id] = candidate.presets[game.id] ?? .init()
+            candidate.presets[game.id] = value
+        }
+        guard saved else { return false }
         notice = "预设已保存。启动行为在下次请求生效；运行时参数只在环境停止后应用，不影响正在运行的游戏。"
         return true
     }
     func restorePreset(for game: GameRecord) {
         guard let previous = state.previousPresets[game.id] else { return }
-        let current = preset(game.id); state.presets[game.id] = previous; state.previousPresets[game.id] = current; save()
+        let saved = editIndex { candidate in
+            candidate.previousPresets[game.id] = candidate.presets[game.id] ?? .init()
+            candidate.presets[game.id] = previous
+        }
+        guard saved else { return }
         notice = "已恢复上一次保存的预设。运行中配置未改变。"
     }
     func linkContainer() {
-        guard let url = Panels.chooseWrapper() else { return }
+        guard canPersist, let url = Panels.chooseWrapper() else { return }
         do {
             let discovered = try ContainerDiscovery.validateWrapper(url)
             if state.containers.contains(where: { URL(fileURLWithPath: $0.wrapperPath).standardizedFileURL == url.standardizedFileURL }) { notice = "这个容器已经关联。"; return }
-            state.containers.append(discovered); save(); Task { await refresh() }
+            guard editIndex({ $0.containers.append(discovered) }) else { return }
+            Task { await refresh() }
         } catch { errorMessage = error.localizedDescription }
     }
     func createContainer(name: String, purpose: ContainerPurpose = .steam) {
@@ -184,7 +207,8 @@ import Observation
         let path = AppPaths.containers.appendingPathComponent(id.uuidString).appendingPathComponent("Runtime.app").path
         var record = ContainerRecord(id: id, name: cleaned, wrapperPath: path, origin: .managed)
         record.purpose = purpose
-        state.containers.append(record); save(); showCreate = false; section = .activity
+        guard editIndex({ $0.containers.append(record) }) else { return }
+        showCreate = false; section = .activity
         provision(record)
     }
     func provision(_ container: ContainerRecord, installSteam: Bool? = nil) {
@@ -234,27 +258,37 @@ import Observation
     func forgetContainer(_ container: ContainerRecord) {
         guard !isWorking, pendingLaunch(in: container.id) == nil, !ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) else { errorMessage = "请先结束此容器的运行任务，再移除记录。"; return }
         guard Panels.confirm(title: "从 Harbor 移除 \(container.name)？", message: "只移除列表记录和 Harbor 的应用入口、游戏预设、收藏、磁盘绑定。容器文件、应用、游戏和存档全部保留；之后可重新关联。", action: "移除记录，保留文件") else { return }
-        state.containers.removeAll { $0.id == container.id }
-        let localKeys = Set(applications.filter { $0.containerID == container.id }.map(\.catalogKey))
-        state.applications?.removeAll { $0.containerID == container.id }
-        let prefix = container.id.uuidString + ":"
-        state.presets = state.presets.filter { !$0.key.hasPrefix(prefix) }
-        state.previousPresets = state.previousPresets.filter { !$0.key.hasPrefix(prefix) }
-        state.favorites = state.favorites.filter { !$0.hasPrefix(prefix) && !localKeys.contains($0) }
-        state.contentKinds = state.contentKinds?.filter { !$0.key.hasPrefix(prefix) && !localKeys.contains($0.key) }
-        state.bindings.removeAll { $0.containerID == container.id }
-        selectedGameID = nil; save(); notice = "记录已移除，原文件保留在原位置。"
+        guard editIndex({ $0.removeContainer(container.id) }) else { return }
+        selectedGameID = nil
+        notice = "记录已移除，原文件保留在原位置。"
         Task { await refresh() }
     }
     func bindDrive(container: ContainerRecord, letter: String, volume: MountedVolume) {
+        guard canPersist else { return }
         guard let uuid = volume.uuid else { errorMessage = "无法读取卷标识，未建立自动恢复绑定。"; return }
         guard Panels.confirm(title: "绑定 \(letter.uppercased()): → \(volume.name)？", message: "保存磁盘唯一标识；重连或重新打开 Harbor 时自动补回缺失的盘符。不会替换已有映射、改写 Steam 库配置或停止程序。Steam 可能需要正常退出后重开，才能重新识别这个库。", action: "建立映射") else { return }
+        let binding = DriveBinding(containerID: container.id, letter: letter, volumeUUID: uuid, volumeName: volume.name)
+        guard applyDriveBinding(binding, target: URL(fileURLWithPath: volume.path)) else { return }
+        notice = "盘符已映射。是否登记为 Steam 游戏库，需要在 Wine Steam 内确认。"; showBind = false; Task { await refresh() }
+    }
+
+    func applyDriveBinding(_ binding: DriveBinding, target: URL) -> Bool {
+        guard canPersist, let container = container(binding.containerID) else { return false }
         do {
-            try DriveMapper.createMissingLink(container: container, letter: letter, target: URL(fileURLWithPath: volume.path), allowLinkedRepair: true)
-            let binding = DriveBinding(containerID: container.id, letter: letter.uppercased(), volumeUUID: uuid, volumeName: volume.name)
-            state.bindings.removeAll { $0.id == binding.id }; state.bindings.append(binding); save()
-            notice = "盘符已映射。是否登记为 Steam 游戏库，需要在 Wine Steam 内确认。"; showBind = false; Task { await refresh() }
-        } catch { errorMessage = error.localizedDescription }
+            try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true)
+        } catch { errorMessage = error.localizedDescription; return false }
+
+        var binding = binding
+        binding.letter = binding.letter.uppercased()
+        let saved = editIndex { candidate in
+            candidate.bindings.removeAll { $0.id == binding.id }
+            candidate.bindings.append(binding)
+        }
+        // A matching link can already exist. Retrying the same binding is safe.
+        if !saved {
+            errorMessage = "盘符已映射，自动恢复绑定未保存。可以重试同一绑定。\n\(errorMessage ?? "")"
+        }
+        return saved
     }
     func repair(_ binding: DriveBinding) {
         guard let container = container(binding.containerID), let target = DriveMapper.target(for: binding, volumes: volumes) else { errorMessage = "没有发现该卷标识对应的磁盘，请先连接原磁盘。"; return }

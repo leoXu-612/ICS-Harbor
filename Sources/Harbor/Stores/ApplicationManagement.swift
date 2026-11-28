@@ -10,26 +10,21 @@ extension AppModel {
         guard let container = container(app.containerID) else { return false }
         do {
             try WindowsCommand.validate(app, container: container)
-            let old = state.applications
             var values = applications
             if let index = values.firstIndex(where: { $0.id == app.id }) { values[index] = app }
             else {
                 guard !values.contains(where: { $0.containerID == app.containerID && $0.executablePath == app.executablePath }) else { throw HarborError.invalid("此环境中已经添加了这个 EXE，请编辑现有入口。") }
                 values.append(app)
             }
-            state.applications = values
-            guard save() else { state.applications = old; return false }
+            guard editIndex({ $0.applications = values }) else { return false }
             navigate(.library); selectedApplicationID = app.id
             notice = "已保存应用入口，未复制或移动程序文件。"; return true
         } catch { errorMessage = error.localizedDescription; return false }
     }
     func forgetApplication(_ app: WindowsApplication) {
         guard Panels.confirm(title: "移除 \(app.name) 的入口？", message: "只移除 Harbor 中的启动记录，程序、文档与设置全部保留。这不是卸载。", action: "移除入口") else { return }
-        let old = state
-        state.contentKinds?[app.catalogKey] = nil
-        state.favorites.remove(app.catalogKey)
-        state.applications?.removeAll { $0.id == app.id }
-        if save() { selectedApplicationID = nil } else { state = old }
+        guard editIndex({ $0.removeApplication(app) }) else { return }
+        selectedApplicationID = nil
     }
     func applicationProgress(_ app: WindowsApplication) -> LaunchProgress? {
         launchProgress.values.filter { $0.applicationID == app.id }.max { $0.startedAt < $1.startedAt }
