@@ -39,14 +39,13 @@ extension AppModel {
         if let pending = pendingLaunch(in: container.id) {
             focusedLaunchID = pending.id; notice = "这个环境已有启动请求，已显示其进度，没有重复启动。"; return
         }
-        var record = ActivityRecord(title: "启动 \(game?.name ?? "Steam")", detail: "正在检查磁盘与配置", state: .requested)
+        let record = ActivityRecord(title: "启动 \(game?.name ?? "Steam")", detail: "正在检查磁盘与配置", state: .requested)
         let preset = game.map { self.preset($0.id) } ?? GamePreset()
         var progress = LaunchProgress(id: record.id, containerID: container.id, appID: game?.appID, title: game?.name ?? "Steam")
         progress.automaticDisplay = preset.showProgress; progress.warningDelay = TimeInterval(preset.waitThreshold.rawValue)
-        record.launch = progress; launchProgress[record.id] = progress
-        focusedLaunchID = preset.showProgress ? record.id : nil
         let target = LaunchProbeTarget(container: container, game: game, since: progress.startedAt, focusOnWindow: preset.focusOnWindow)
-        state.activity.insert(record, at: 0); state.activity = Array(state.activity.prefix(80)); notice = nil; save()
+        registerLaunch(progress, for: record, showProgress: preset.showProgress)
+        notice = nil; save()
         let backupRoot = AppPaths.backups
         // Feedback is already visible before the first external-disk access.
         Task {
@@ -88,6 +87,14 @@ extension AppModel {
             self.dispatchLaunch(container: container, game: game, activityID: record.id, runtimeEnvironment: preset.runtimeEnvironment)
         }
     }
+    func registerLaunch(_ progress: LaunchProgress, for record: ActivityRecord, showProgress: Bool) {
+        var historyRecord = record
+        historyRecord.launch = progress
+        launchProgress[record.id] = progress
+        focusedLaunchID = showProgress ? record.id : nil
+        state.prependActivity(historyRecord)
+    }
+
     func pollLaunches(includeIdleContainers: Bool = false) async {
         guard !isPollingLaunches else { return }; isPollingLaunches = true
         var targets = launchTargets
@@ -104,24 +111,26 @@ extension AppModel {
             let old = progress
             progress.observe(evidence, at: now); launchProgress[id] = progress
             if old.isPending && progress.isObservedRunning && targets[id]?.focusOnWindow == true { focusLaunch(id) }
-            if old.completed != progress.completed || old.outcome != progress.outcome || old.connection != progress.connection || old.targetPID != progress.targetPID || old.steamPID != progress.steamPID || old.transfer?.completed != progress.transfer?.completed { saveLaunchSnapshot(id) }
+            if progress.hasSnapshotChanges(since: old) { saveLaunchSnapshot(id) }
             if !progress.isPending && !progress.isObservedRunning { launchTargets.removeValue(forKey: id) }
         }
         isPollingLaunches = false
     }
     func saveLaunchSnapshot(_ id: UUID) {
         guard let value = launchProgress[id], let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
-        state.activity[index].launch = value
-        state.activity[index].detail = value.heading + "。" + value.explanation
-        state.activity[index].state = value.outcome == .failed ? .failed : value.outcome == .windowDetected || (value.isStandalone && value.outcome == .exited) ? .succeeded : .requested
+        state.activity[index].applyLaunchSnapshot(value)
         save()
     }
     func failLaunch(_ id: UUID, reason: String) {
-        launchProgress[id]?.fail(reason, at: Date()); launchTargets.removeValue(forKey: id)
-        saveLaunchSnapshot(id)
+        launchProgress[id]?.fail(reason, at: Date())
+        endLaunchTracking(id)
     }
     func stopTracking(_ id: UUID) {
-        launchProgress[id]?.stop(at: Date()); launchTargets.removeValue(forKey: id)
+        launchProgress[id]?.stop(at: Date())
+        endLaunchTracking(id)
+    }
+    private func endLaunchTracking(_ id: UUID) {
+        launchTargets.removeValue(forKey: id)
         saveLaunchSnapshot(id)
     }
     func focusLaunch(_ id: UUID, preferSteam: Bool = false) {

@@ -116,6 +116,17 @@ public struct LaunchProgress: Identifiable, Codable, Equatable, Sendable {
     public mutating func checkedFiles(at now: Date) { completed.insert(.files); lastChangeAt = now }
     public mutating func fail(_ reason: String, at now: Date) { outcome = .failed; failure = reason; endedAt = now; lastChangeAt = now }
     public mutating func stop(at now: Date) { outcome = .stopped; endedAt = now; lastChangeAt = now }
+
+    // Sampling advances live timestamps even when the history snapshot can wait.
+    package func hasSnapshotChanges(since previous: LaunchProgress) -> Bool {
+        completed != previous.completed
+            || outcome != previous.outcome
+            || connection != previous.connection
+            || targetPID != previous.targetPID
+            || steamPID != previous.steamPID
+            || transfer?.completed != previous.transfer?.completed
+    }
+
     public mutating func observe(_ evidence: LaunchEvidence, at now: Date) {
         guard outcome == .pending || outcome == .windowDetected else { return }
         let oldCompleted = completed, oldConnection = connection, oldTransfer = transfer

@@ -46,11 +46,11 @@ extension AppModel {
         if let pending = pendingLaunch(in: container.id) { presentProgress(pending.id); return }
         let installing = installerURL != nil
         let file = installerURL ?? URL(fileURLWithPath: app!.executablePath)
-        var record = ActivityRecord(title: (installing ? "安装 · " : "启动 · ") + (app?.name ?? file.lastPathComponent), detail: "正在检查文件与运行环境", state: .requested)
+        let record = ActivityRecord(title: (installing ? "安装 · " : "启动 · ") + (app?.name ?? file.lastPathComponent), detail: "正在检查文件与运行环境", state: .requested)
         var progress = LaunchProgress(id: record.id, containerID: container.id, appID: nil, title: app?.name ?? file.lastPathComponent)
         progress.standalone = true; progress.installer = installing; progress.applicationID = app?.id
-        record.launch = progress; launchProgress[record.id] = progress; focusedLaunchID = record.id
-        state.activity.insert(record, at: 0); state.activity = Array(state.activity.prefix(80)); save()
+        registerLaunch(progress, for: record, showProgress: true)
+        save()
         let requests = AppPaths.requests, backups = AppPaths.backups
         Task {
             let plan = await Task.detached(priority: .userInitiated) { () -> Result<(URL, URL, String), Error> in

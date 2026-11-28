@@ -92,8 +92,7 @@ extension AppModel {
         let launcher = try WindowsCommand.writeLaunchRequest(command, to: file)
         let request = ActivityRecord(title: (on ? "启动 Steam · " : "退出 Steam · ") + c.name,
                                      detail: "等待客户端响应", state: .requested)
-        state.activity.insert(request, at: 0)
-        state.activity = Array(state.activity.prefix(80))
+        state.prependActivity(request)
         run(title: request.title, executable: c.launcher, arguments: ["WSS-installer", launcher.path],
             success: request.detail, requested: true, activityID: request.id)
         return request.id

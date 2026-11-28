@@ -86,6 +86,31 @@ public struct ActivityRecord: Identifiable, Codable, Sendable {
     public var log: String = ""
     public var launch: LaunchProgress?
     public init(title: String, detail: String = "", state: TaskState = .running) { self.title = title; self.detail = detail; self.state = state }
+
+    package mutating func applyLaunchSnapshot(_ progress: LaunchProgress) {
+        launch = progress
+        detail = progress.heading + "。" + progress.explanation
+        switch progress.outcome {
+        case .failed:
+            state = .failed
+        case .windowDetected:
+            state = .succeeded
+        case .exited where progress.isStandalone:
+            state = .succeeded
+        case .pending, .stopped, .exited:
+            state = .requested
+        }
+    }
+
+    package mutating func recordTaskExit(_ status: Int32, requested: Bool, success: String) {
+        if status == 0 {
+            state = requested ? .requested : .succeeded
+            detail = success
+        } else {
+            state = .failed
+            detail = "任务未完成（退出码 \(status)）。原文件保留，可查看日志后重试。"
+        }
+    }
 }
 public struct AppState: Codable, Sendable {
     public var schema: Int = 1
@@ -99,6 +124,24 @@ public struct AppState: Codable, Sendable {
     public var contentKinds: [String: CatalogKind]?
     public var applications: [WindowsApplication]?
     public init() {}
+
+    package mutating func prependActivity(_ record: ActivityRecord) {
+        activity.insert(record, at: 0)
+        if activity.count > 80 { activity.removeLast(activity.count - 80) }
+    }
+
+    package mutating func interruptActivities() {
+        for index in activity.indices {
+            if activity[index].state == .running {
+                activity[index].state = .failed
+                activity[index].detail = "上次会话未记录任务结束。已下载文件保留，请检查后重试；不会自动重建容器。"
+            }
+            if activity[index].launch?.isPending == true {
+                activity[index].launch?.stop(at: Date())
+                activity[index].detail = "Harbor 上次会话已结束，旧启动请求未自动重发。"
+            }
+        }
+    }
 }
 
 public enum HarborError: LocalizedError {

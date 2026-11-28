@@ -57,14 +57,7 @@ import Observation
         do { state = try store.load() }
         catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
         if canPersist {
-            for index in state.activity.indices where state.activity[index].state == .running {
-                state.activity[index].state = .failed
-                state.activity[index].detail = "上次会话未记录任务结束。已下载文件保留，请检查后重试；不会自动重建容器。"
-            }
-            for index in state.activity.indices where state.activity[index].launch?.isPending == true {
-                state.activity[index].launch?.stop(at: Date())
-                state.activity[index].detail = "Harbor 上次会话已结束，旧启动请求未自动重发。"
-            }
+            state.interruptActivities()
             if firstRun { state.containers.append(contentsOf: ContainerDiscovery.discover()) }
             save()
         }
@@ -272,7 +265,7 @@ import Observation
     func run(title: String, executable: String, arguments: [String], environment: [String:String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) {
         guard !isWorking else { errorMessage = "请等待当前任务结束。"; return }
         let record = activityID.flatMap { id in state.activity.first { $0.id == id } } ?? ActivityRecord(title: title, detail: "正在执行…")
-        if activityID == nil { state.activity.insert(record, at: 0); state.activity = Array(state.activity.prefix(80)) }
+        if activityID == nil { state.prependActivity(record) }
         activeTaskID = record.id; activeStage = title; taskProgress = nil; save()
         let process = Process(); let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
@@ -288,7 +281,7 @@ import Observation
                 process.standardOutput = requestOutput; process.standardError = requestOutput
             } catch {
                 activeTaskID = nil; activeStage = ""; errorMessage = error.localizedDescription
-                if let index = state.activity.firstIndex(where: { $0.id == record.id }) { state.activity[index].state = .failed; state.activity[index].detail = error.localizedDescription }
+                recordTaskFailure(record.id, reason: error.localizedDescription)
                 if activityID != nil { failLaunch(record.id, reason: error.localizedDescription) }
                 save(); return
             }
@@ -302,24 +295,13 @@ import Observation
         process.terminationHandler = { [weak self] stopped in
             Task { @MainActor in
                 guard let self else { return }
-                if let index = self.state.activity.firstIndex(where: { $0.id == record.id }) {
-                    if activityID != nil {
-                        if stopped.terminationStatus != 0, self.launchProgress[record.id]?.isPending == true {
-                            self.failLaunch(record.id, reason: "启动器退出（\(stopped.terminationStatus)）。可查看 Steam 提示或诊断；不会自动重启。")
-                        }
-                        if stopped.terminationStatus != 0, self.launchProgress[record.id] == nil, self.state.activity[index].state == .requested {
-                            self.state.activity[index].state = .failed
-                            self.state.activity[index].detail = "启动器返回错误（\(stopped.terminationStatus)）"
-                        }
-                    } else {
-                        self.state.activity[index].state = stopped.terminationStatus == 0 ? (requested ? .requested : .succeeded) : .failed
-                        self.state.activity[index].detail = stopped.terminationStatus == 0 ? success : "任务未完成（退出码 \(stopped.terminationStatus)）。原文件保留，可查看日志后重试。"
-                    }
-                }
+                let status = stopped.terminationStatus
+                self.recordProcessExit(status, id: record.id, usesExistingActivity: activityID != nil,
+                                       requested: requested, success: success)
                 self.requestProcesses.removeValue(forKey: record.id)
                 if self.activeTaskID == record.id { self.activeProcess = nil; self.activeTaskID = nil; self.activeStage = ""; self.taskProgress = nil }
                 self.save(); await self.refresh()
-                self.logger.info("Task completed with exit \(stopped.terminationStatus)")
+                self.logger.info("Task completed with exit \(status)")
             }
         }
         do {
@@ -335,11 +317,36 @@ import Observation
         }
         catch {
             pipe.fileHandleForReading.readabilityHandler = nil; try? requestOutput?.close()
-            if let index = state.activity.firstIndex(where: { $0.id == record.id }) { state.activity[index].state = .failed; state.activity[index].detail = error.localizedDescription }
+            recordTaskFailure(record.id, reason: error.localizedDescription)
             activeTaskID = nil; activeProcess = nil; errorMessage = error.localizedDescription; save()
             if activityID != nil { failLaunch(record.id, reason: error.localizedDescription) }
         }
     }
+
+    private func recordProcessExit(_ status: Int32, id: UUID, usesExistingActivity: Bool,
+                                   requested: Bool, success: String) {
+        guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
+        guard usesExistingActivity else {
+            state.activity[index].recordTaskExit(status, requested: requested, success: success)
+            return
+        }
+        guard status != 0 else { return }
+        if let progress = launchProgress[id] {
+            if progress.isPending {
+                failLaunch(id, reason: "启动器退出（\(status)）。可查看 Steam 提示或诊断；不会自动重启。")
+            }
+        } else if state.activity[index].state == .requested {
+            state.activity[index].state = .failed
+            state.activity[index].detail = "启动器返回错误（\(status)）"
+        }
+    }
+
+    private func recordTaskFailure(_ id: UUID, reason: String) {
+        guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
+        state.activity[index].state = .failed
+        state.activity[index].detail = reason
+    }
+
     private func appendLog(_ text: String, id: UUID) {
         guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
         state.activity[index].log = String((state.activity[index].log + text).suffix(24_000))
