@@ -44,9 +44,22 @@ public struct RuntimeInfo: Sendable {
             && fm.isReadableFile(atPath: layout.driveC + "/windows/system32/cmd.exe")
             && RuntimeControl.hasManagedOwnership(container)
             && RuntimeControl.markerMatches(at: layout.prefix + "/.harbor-profile-ready", expected: "profile-ready-v1")
-            && RuntimeControl.markerMatches(at: layout.driveC + "/harbor-ready.txt", expected: "HARBOR_WIN32_OK")
+            && win32ProbeCompleted(at: layout.driveC + "/harbor-ready.txt")
             && (container.purpose != .applications || RuntimeControl.markerMatches(at: layout.driveC + "/harbor-cjk-ready.txt", expected: "harbor-cjk-v1"))
         return RuntimeInfo(engine: version ?? "引擎尚未准备", renderer: dict.isEmpty ? "尚未配置" : RuntimeControl.rendererName(dict), hasSteam: layout.hasSteam, initialized: initialized, applicationReady: ready)
+    }
+
+    private static func win32ProbeCompleted(at path: String) -> Bool {
+        guard let output = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
+        let marker = "HARBOR_WIN32_OK".utf8
+        // The version banner can use a Windows OEM code page.
+        if output.split(separator: 0x0a).contains(where: { line in
+            let content = line.last == 0x0d ? line.dropLast() : line
+            return content.elementsEqual(marker)
+        }) { return true }
+
+        guard let legacy = String(data: output, encoding: .utf8) else { return false }
+        return legacy.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(marker)
     }
 }
 

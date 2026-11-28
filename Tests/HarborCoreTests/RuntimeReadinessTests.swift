@@ -24,6 +24,48 @@ final class RuntimeReadinessTests: XCTestCase {
         try "HARBOR_WIN32_OK\r\n".write(toFile: container.prefix + "/drive_c/harbor-ready.txt", atomically: true, encoding: .utf8)
         try Data([0x4d, 0x5a]).write(to: URL(fileURLWithPath: container.prefix + "/drive_c/windows/system32/cmd.exe"))
     }
+    func testWin32ProbeAcceptsShippedBannerAndLegacyToken() throws {
+        let c = try fixture(); try complete(c)
+        let marker = c.prefix + "/drive_c/harbor-ready.txt"
+        for output in [
+            "HARBOR_WIN32_OK",
+            " \tHARBOR_WIN32_OK\r\n",
+            "\nMicrosoft Windows [Version 10.0.19045]\nHARBOR_WIN32_OK\n",
+            "\r\nMicrosoft Windows [Version 10.0.19045]\r\nHARBOR_WIN32_OK\r\n",
+        ] {
+            try output.write(toFile: marker, atomically: true, encoding: .utf8)
+            XCTAssertTrue(RuntimeInfo.read(c).applicationReady, output.debugDescription)
+        }
+    }
+    func testWin32ProbeRejectsMissingWrongAndMalformedTokenLines() throws {
+        let c = try fixture(); try complete(c)
+        let marker = c.prefix + "/drive_c/harbor-ready.txt"
+        let banner = "\r\nMicrosoft Windows [Version 10.0.19045]\r\n"
+        for output in [
+            banner,
+            banner + "HARBOR_WIN32_FAIL\r\n",
+            banner + "prefix HARBOR_WIN32_OK\r\n",
+            banner + "HARBOR_WIN32_OK_EXTRA\r\n",
+            banner + "HARBOR_WIN32_OK \r\n",
+            banner + "HARBOR_WIN32_OK\r\n",
+        ] {
+            try output.write(toFile: marker, atomically: true, encoding: .utf8)
+            XCTAssertFalse(RuntimeInfo.read(c).applicationReady, output.debugDescription)
+        }
+    }
+    func testWin32ProbeAcceptsExactMarkerWithAnOEMBanner() throws {
+        let c = try fixture(); try complete(c)
+        let marker = URL(fileURLWithPath: c.prefix + "/drive_c/harbor-ready.txt")
+        let banner = Data([0x82, 0xa0]) + Data(" [Version 10.0.19045]\r\n".utf8)
+        for ending in ["\n", "\r\n", ""] {
+            try (banner + Data("HARBOR_WIN32_OK\(ending)".utf8)).write(to: marker)
+            XCTAssertTrue(RuntimeInfo.read(c).applicationReady, ending.debugDescription)
+        }
+        for token in ["HARBOR_WIN32_FAIL", "prefix HARBOR_WIN32_OK", "HARBOR_WIN32_OK_EXTRA"] {
+            try (banner + Data("\(token)\r\n".utf8)).write(to: marker)
+            XCTAssertFalse(RuntimeInfo.read(c).applicationReady, token)
+        }
+    }
     func testRegistryAloneDoesNotOfferInstallation() throws {
         let c = try fixture()
         XCTAssertTrue(RuntimeInfo.read(c).initialized)

@@ -130,6 +130,10 @@ prepare() {
   say "容器文件已组装（尚未代表 Steam 安装或游戏运行成功）：$APP"
 }
 
+win32_probe_ready() {
+  LC_ALL=C /usr/bin/grep -aEqx $'HARBOR_WIN32_OK\r?' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null
+}
+
 init_prefix() {
   need_app; need_rosetta
   [ -f "$PREFIX/.harbor-profile-ready" ] && [ -f "$PREFIX/system.reg" ] && return
@@ -146,10 +150,10 @@ init_prefix() {
   [ -f "$PREFIX/system.reg" ] && [ -f "$PREFIX/drive_c/windows/system32/cmd.exe" ] || die '初始化超时。请检查系统提示；文件保留，可重跑 install。'
   launch_background runtime-probe.log WSS-installer "$KIT_DIR/runtime-probe.cmd"
   for ((attempt=0; attempt<30; attempt++)); do
-    if /usr/bin/grep -q 'HARBOR_WIN32_OK' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null; then break; fi
+    if win32_probe_ready; then break; fi
     sleep 2
   done
-  /usr/bin/grep -q 'HARBOR_WIN32_OK' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null || die 'Windows 命令启动检查未通过；请查看任务日志，不继续安装程序。'
+  win32_probe_ready || die 'Windows 命令启动检查未通过；请查看任务日志，不继续安装程序。'
   # Wine itself can create host-folder links even when the wrapper option is off.
   # Move only those links in this NEW prefix; never touch their host targets.
   if ! steam_exists; then
