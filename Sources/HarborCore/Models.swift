@@ -112,6 +112,10 @@ public struct ActivityRecord: Identifiable, Codable, Sendable {
             detail = "任务未完成（退出码 \(status)）。原文件保留，可查看日志后重试。"
         }
     }
+
+    package mutating func markRequestSubmitted() {
+        if state == .running { state = .requested }
+    }
 }
 public struct AppState: Codable, Sendable {
     public var schema: Int = 1
@@ -129,6 +133,14 @@ public struct AppState: Codable, Sendable {
     package mutating func prependActivity(_ record: ActivityRecord) {
         activity.insert(record, at: 0)
         if activity.count > 80 { activity.removeLast(activity.count - 80) }
+    }
+
+    package mutating func beginTaskActivity(title: String, reusing activityID: UUID?) -> UUID {
+        // An existing request keeps its identity even after its history row is evicted.
+        if let activityID { return activityID }
+        let record = ActivityRecord(title: title, detail: "正在执行…")
+        prependActivity(record)
+        return record.id
     }
 
     package mutating func interruptActivities() {

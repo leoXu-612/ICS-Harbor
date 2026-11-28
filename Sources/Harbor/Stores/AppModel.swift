@@ -294,9 +294,8 @@ import Observation
 
     func run(title: String, executable: String, arguments: [String], environment: [String:String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) {
         guard !isWorking else { errorMessage = "请等待当前任务结束。"; return }
-        let record = activityID.flatMap { id in state.activity.first { $0.id == id } } ?? ActivityRecord(title: title, detail: "正在执行…")
-        if activityID == nil { state.prependActivity(record) }
-        activeTaskID = record.id; activeStage = title; taskProgress = nil; save()
+        let id = state.beginTaskActivity(title: title, reusing: activityID)
+        activeTaskID = id; activeStage = title; taskProgress = nil; save()
         let process = Process(); let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = environment; process.standardOutput = pipe; process.standardError = pipe
@@ -304,15 +303,15 @@ import Observation
         if requested {
             do {
                 try FileManager.default.createDirectory(at: AppPaths.root.appendingPathComponent("Logs"), withIntermediateDirectories: true)
-                let log = AppPaths.root.appendingPathComponent("Logs/\(record.id.uuidString).log")
+                let log = AppPaths.root.appendingPathComponent("Logs/\(id.uuidString).log")
                 FileManager.default.createFile(atPath: log.path, contents: nil)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
                 requestOutput = try FileHandle(forWritingTo: log)
                 process.standardOutput = requestOutput; process.standardError = requestOutput
             } catch {
                 activeTaskID = nil; activeStage = ""; errorMessage = error.localizedDescription
-                recordTaskFailure(record.id, reason: error.localizedDescription)
-                if activityID != nil { failLaunch(record.id, reason: error.localizedDescription) }
+                recordTaskFailure(id, reason: error.localizedDescription)
+                if activityID != nil { failLaunch(id, reason: error.localizedDescription) }
                 save(); return
             }
         }
@@ -320,16 +319,16 @@ import Observation
             let data = handle.availableData
             guard !data.isEmpty else { handle.readabilityHandler = nil; return }
             let text = LogRedactor.redact(String(decoding: data, as: UTF8.self))
-            Task { @MainActor in self?.appendLog(text, id: record.id) }
+            Task { @MainActor in self?.appendLog(text, id: id) }
         }
         process.terminationHandler = { [weak self] stopped in
             Task { @MainActor in
                 guard let self else { return }
                 let status = stopped.terminationStatus
-                self.recordProcessExit(status, id: record.id, usesExistingActivity: activityID != nil,
+                self.recordProcessExit(status, id: id, usesExistingActivity: activityID != nil,
                                        requested: requested, success: success)
-                self.requestProcesses.removeValue(forKey: record.id)
-                if self.activeTaskID == record.id { self.activeProcess = nil; self.activeTaskID = nil; self.activeStage = ""; self.taskProgress = nil }
+                self.requestProcesses.removeValue(forKey: id)
+                if self.activeTaskID == id { self.activeProcess = nil; self.activeTaskID = nil; self.activeStage = ""; self.taskProgress = nil }
                 self.save(); await self.refresh()
                 self.logger.info("Task completed with exit \(status)")
             }
@@ -338,34 +337,33 @@ import Observation
             activeProcess = process; try process.run(); try? requestOutput?.close(); logger.info("Task started: \(title, privacy: .public)")
             if requested {
                 pipe.fileHandleForReading.readabilityHandler = nil
-                requestProcesses[record.id] = process
-                if let index = state.activity.firstIndex(where: { $0.id == record.id }) { state.activity[index].state = .requested }
+                requestProcesses[id] = process
+                if let index = state.activity.firstIndex(where: { $0.id == id }) {
+                    state.activity[index].markRequestSubmitted()
+                }
                 activeTaskID = nil; activeProcess = nil; activeStage = ""
-                if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == record.id }) { state.activity[index].detail = success } }
+                if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == id }) { state.activity[index].detail = success } }
                 save(); Task { await self.pollLaunches() }
             }
         }
         catch {
             pipe.fileHandleForReading.readabilityHandler = nil; try? requestOutput?.close()
-            recordTaskFailure(record.id, reason: error.localizedDescription)
+            recordTaskFailure(id, reason: error.localizedDescription)
             activeTaskID = nil; activeProcess = nil; errorMessage = error.localizedDescription; save()
-            if activityID != nil { failLaunch(record.id, reason: error.localizedDescription) }
+            if activityID != nil { failLaunch(id, reason: error.localizedDescription) }
         }
     }
 
     private func recordProcessExit(_ status: Int32, id: UUID, usesExistingActivity: Bool,
                                    requested: Bool, success: String) {
-        guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
-        guard usesExistingActivity else {
-            state.activity[index].recordTaskExit(status, requested: requested, success: success)
+        if usesExistingActivity, let progress = launchProgress[id] {
+            if let reason = progress.launcherExitFailure(status) { failLaunch(id, reason: reason) }
             return
         }
-        guard status != 0 else { return }
-        if let progress = launchProgress[id] {
-            if progress.isPending {
-                failLaunch(id, reason: "启动器退出（\(status)）。可查看 Steam 提示或诊断；不会自动重启。")
-            }
-        } else if state.activity[index].state == .requested {
+        guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
+        if !usesExistingActivity {
+            state.activity[index].recordTaskExit(status, requested: requested, success: success)
+        } else if status != 0, state.activity[index].state == .requested {
             state.activity[index].state = .failed
             state.activity[index].detail = "启动器返回错误（\(status)）"
         }

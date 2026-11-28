@@ -117,14 +117,42 @@ public struct LaunchProgress: Identifiable, Codable, Equatable, Sendable {
     public mutating func fail(_ reason: String, at now: Date) { outcome = .failed; failure = reason; endedAt = now; lastChangeAt = now }
     public mutating func stop(at now: Date) { outcome = .stopped; endedAt = now; lastChangeAt = now }
 
-    // Sampling advances live timestamps even when the history snapshot can wait.
+    // History keeps the transfer timestamp from its last meaningful snapshot.
+    // A new sample or manifest timestamp alone does not trigger a save.
     package func hasSnapshotChanges(since previous: LaunchProgress) -> Bool {
-        completed != previous.completed
-            || outcome != previous.outcome
-            || connection != previous.connection
-            || targetPID != previous.targetPID
-            || steamPID != previous.steamPID
-            || transfer?.completed != previous.transfer?.completed
+        if completed != previous.completed || outcome != previous.outcome || connection != previous.connection { return true }
+        if targetPID != previous.targetPID || steamPID != previous.steamPID { return true }
+        if transfer?.completed != previous.transfer?.completed { return true }
+        return transfer?.total != previous.transfer?.total
+    }
+
+    package func launcherExitFailure(_ status: Int32) -> String? {
+        guard status != 0, isPending else { return nil }
+        return "启动器退出（\(status)）。可查看 Steam 提示或诊断；不会自动重启。"
+    }
+
+    package enum SteamProbeAction {
+        case focusExisting
+        case dispatch
+    }
+
+    package func actionAfterSteamProbe(_ evidence: LaunchEvidence?) -> SteamProbeAction? {
+        if isObservedRunning { return .focusExisting }
+        guard isPending else { return nil }
+        if appID != nil, evidence?.gamePID != nil { return .focusExisting }
+        return .dispatch
+    }
+
+    package enum StandaloneProbeAction {
+        case focusExisting(LaunchEvidence)
+        case dispatch
+        case refuseDispatch
+    }
+
+    package func actionAfterStandaloneProbe(_ evidence: LaunchEvidence?, isWorking: Bool) -> StandaloneProbeAction? {
+        guard isPending else { return nil }
+        if !isInstaller, let evidence, evidence.gamePID != nil { return .focusExisting(evidence) }
+        return isWorking ? .refuseDispatch : .dispatch
     }
 
     public mutating func observe(_ evidence: LaunchEvidence, at now: Date) {

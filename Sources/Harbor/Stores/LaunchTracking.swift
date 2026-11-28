@@ -57,13 +57,19 @@ extension AppModel {
             guard self.launchProgress[record.id]?.isPending == true else { return }
             if let error = result { self.failLaunch(record.id, reason: error); return }
             self.launchProgress[record.id]?.checkedFiles(at: Date())
-            self.launchTargets[record.id] = target
             self.saveLaunchSnapshot(record.id)
             let existing = await Task.detached(priority: .utility) { LaunchProbe.sample([record.id: target]) }.value
-            guard self.launchProgress[record.id]?.isPending == true else { return }
-            if let evidence = existing[record.id] { self.launchProgress[record.id]?.observe(evidence, at: Date()) }
+            guard var progress = self.launchProgress[record.id], progress.isPending else { return }
+            let evidence = existing[record.id]
+            if let evidence {
+                progress.observe(evidence, at: Date())
+                self.launchProgress[record.id] = progress
+            }
+            let action = progress.actionAfterSteamProbe(evidence)
+            if action != nil { self.launchTargets[record.id] = target }
             self.saveLaunchSnapshot(record.id)
-            if self.launchProgress[record.id]?.outcome == .windowDetected || (game != nil && existing[record.id]?.gamePID != nil) {
+            guard let action else { return }
+            if case .focusExisting = action {
                 self.focusLaunch(record.id); return
             }
             if game?.appID == NierDisplayConfiguration.appID {

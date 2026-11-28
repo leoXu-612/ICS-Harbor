@@ -71,9 +71,12 @@ final class ActivityBookkeepingTests: XCTestCase {
         snapshot.transfer = TransferProgress(completed: 50, total: 100, recordedAt: start)
         var live = snapshot
         live.checkedAt = later
-        live.transfer = TransferProgress(completed: 50, total: 200, recordedAt: later)
+        live.transfer = TransferProgress(completed: 50, total: 100, recordedAt: later)
         XCTAssertFalse(live.hasSnapshotChanges(since: snapshot))
 
+        live.transfer?.total = 200
+        XCTAssertTrue(live.hasSnapshotChanges(since: snapshot))
+        live.transfer?.total = 100
         live.transfer?.completed = 60
         XCTAssertTrue(live.hasSnapshotChanges(since: snapshot))
         live = snapshot

@@ -76,10 +76,24 @@ extension AppModel {
             case .failure(let error): self.failLaunch(record.id, reason: error.localizedDescription)
             case .success(let (script, result, executable)):
                 self.launchProgress[record.id]?.checkedFiles(at: Date())
-                self.launchTargets[record.id] = LaunchProbeTarget(container: container, game: nil, since: progress.startedAt, executable: executable, completionPath: result.path)
-                let observed = await Task.detached { LaunchProbe.sample([record.id: LaunchProbeTarget(container: container, game: nil, since: progress.startedAt, executable: executable)]) }.value
-                if !installing, let evidence = observed[record.id], evidence.gamePID != nil {
-                    self.launchProgress[record.id]?.observe(evidence, at: Date()); self.saveLaunchSnapshot(record.id); self.focusLaunch(record.id); return
+                let probeTarget = LaunchProbeTarget(container: container, game: nil, since: progress.startedAt, executable: executable)
+                let observed = await Task.detached { LaunchProbe.sample([record.id: probeTarget]) }.value
+                guard let action = self.launchProgress[record.id]?.actionAfterStandaloneProbe(observed[record.id], isWorking: self.isWorking) else { return }
+                if case .refuseDispatch = action {
+                    let reason = "请等待当前任务结束。"
+                    self.failLaunch(record.id, reason: reason)
+                    self.errorMessage = reason
+                    return
+                }
+
+                var pollingTarget = probeTarget
+                pollingTarget.completionPath = result.path
+                self.launchTargets[record.id] = pollingTarget
+                if case .focusExisting(let evidence) = action {
+                    self.launchProgress[record.id]?.observe(evidence, at: Date())
+                    self.saveLaunchSnapshot(record.id)
+                    self.focusLaunch(record.id)
+                    return
                 }
                 self.saveLaunchSnapshot(record.id)
                 self.run(title: record.title, executable: container.launcher, arguments: ["WSS-installer", script.path], success: "请求已发送；等待实际 Windows 进程与窗口。", requested: true, activityID: record.id)
