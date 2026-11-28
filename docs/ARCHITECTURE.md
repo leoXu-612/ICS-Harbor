@@ -10,9 +10,43 @@
 | `Resources/bootstrap.sh` | 固定组件下载与哈希校验、新建专用运行时、Win32 探测；可选安装 Steam |
 | `script` | 本地构建、生成自有图标、签名检查、预览打包 |
 
+## 依赖与状态所有权
+
+```mermaid
+flowchart TD
+    UI[SwiftUI Views / 菜单] --> M[MainActor AppModel 与 Stores]
+    UI --> D[CDS 设计控件与 token]
+    UI --> T[TrafficMonitor]
+    M --> C[HarborCore]
+    M --> S[Services]
+    S --> C
+    T --> C
+    S --> OS[AppKit / Darwin / CoreGraphics]
+    T --> OS
+    C --> F[state.json / plist / VDF / 卷与文件系统]
+    M --> W[launcher / bootstrap]
+    W --> R[独立 Wine prefix 与 Steam]
+```
+
+| 状态或契约 | 权威位置 | 写入者与生命周期 |
+| --- | --- | --- |
+| 索引、容器、预设与前一版、收藏、分类覆盖、应用、卷绑定、活动 | HarborCore 的 AppState 与 StateStore | AppModel 在主线程协调写入；state.json 原子替换、state.previous.json 保留上一份。旧数据的可选字段保留 |
+| Steam 游戏与库、卷、冲突、运行时就绪 | SteamScanner、VolumeScanner、RuntimeInfo | refresh 重新采样，AppModel 发布；文件与卷是事实来源 |
+| 启动请求、检查点、窗口与退出证据 | LaunchProgress 和 LaunchProbe；Stores/LaunchTracking 协调 | 活跃请求随进程更新，ActivityRecord.launch 保存历史快照；重开时中止未完成跟踪 |
+| 目录启停、Steam 开关 | CatalogProcessMatcher、CatalogActions、SteamPower | 未采样、歧义、进程不存在与唯一匹配分开；快照用于显示，动作执行前再取证 |
+| 流量及图标 | TrafficMonitor、TrafficTelemetry；Views 的图像缓存 | 按采样会话、文件键缓存。流量窗口关闭或失焦按视图策略停止采样 |
+| 选择、过滤器、表单、外观 | AppModel、UnifiedCatalogView、SwiftUI 场景 | 临时选择及表单由界面持有；appearance 经 AppStorage 持久化 |
+| 本地运行、配置写入、外部数据 | LaunchPolicy、RuntimeControl、DriveMapper、WindowsCommand | 写入前检查授权与占用；bootstrap 独立核验托管目标。没有远程账号或 HTTP API |
+| 诊断与错误 | HarborError、LogRedactor、AppModel 活动日志、OSLog | 用户收到本地化结果，导出时脱敏；采样未知和实际零值分开 |
+| 构建与外部契约 | Package.swift、script/Info.plist、bootstrap.sh、script/catalog-window-closer | SwiftPM 声明 target；Info.plist 提供包版本和安装要求。固定组件及 C 助手与 Wine 引擎匹配 |
+
+原生 AppKit 面板与 SwiftUI 视图处于可执行 target，HarborCore 库和 XCTest 无反向 target 依赖。视图可使用 Core 的值类型和只读查询。专用 EXE、CMD、C# 和 shell 资源承担 Windows 端或安装阶段职责。变更启动协议时同时检查 opt-in 夹具。新增来源时先区分展示分类、真实来源、运行环境和启动记录。
+
+实施批次、证据及待确认事项见 [治理记录](ARCHITECTURE-PROGRESS.md)。
+
 ## 交互归属
 
-运行环境提供 Wine、图形配置和盘符。Steam 是环境内的启动器，而不是运行环境本身。`SteamSessionControls` 只出现在运行环境页，集中展示该环境的 Steam 状态、启动/显示和正常退出。
+运行环境提供 Wine、图形配置和盘符。Steam 是环境内的启动器，而不是运行环境本身。`SteamSessionControls` 在来源接入界面展示 Steam 会话控制。运行环境负责引擎、占用和盘符。
 
 游戏详情负责该游戏的启动、进度和配置，不重复持有 Steam 的生命周期控件。Steam 游戏启动仍走既有的按需启动客户端路径。“正常退出 Steam”与“结束 Wine 环境”分开，后者仍遵守托管标识、运行状态和显式确认。
 
