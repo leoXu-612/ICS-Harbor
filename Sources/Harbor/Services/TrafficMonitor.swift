@@ -122,22 +122,16 @@ private struct TrafficScope: Sendable {
 }
 
 private struct TrafficKernelIdentity: Equatable, Sendable {
-    var startKey: String
+    var start: NativeProcessEvidence.StartTime
     var executable: String
+    var startKey: String { "\(start.seconds).\(start.microseconds)" }
 
     static func read(_ pid: Int32) -> Self? {
-        func start() -> String? {
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-            return "\(info.pbi_start_tvsec).\(info.pbi_start_tvusec)"
-        }
-        guard let before = start() else { return nil }
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        let path = URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL.resolvingSymlinksInPath().path
-        guard start() == before else { return nil }
-        return Self(startKey: before, executable: path)
+        guard let before = NativeProcessEvidence.startTime(pid),
+              let executable = NativeProcessEvidence.executablePath(pid) else { return nil }
+        let path = URL(fileURLWithPath: executable).standardizedFileURL.resolvingSymlinksInPath().path
+        guard NativeProcessEvidence.startTime(pid) == before else { return nil }
+        return Self(start: before, executable: path)
     }
 }
 

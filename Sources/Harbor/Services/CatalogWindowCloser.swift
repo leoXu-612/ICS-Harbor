@@ -115,15 +115,11 @@ enum CatalogWindowCloser {
     }
 
     private static func startTime(_ pid: Int32) -> UInt64? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout.size(ofValue: info))
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_start_tvsec > 0 else { return nil }
-        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+        guard let start = NativeProcessEvidence.startTime(pid), start.seconds > 0 else { return nil }
+        return start.seconds * 1_000_000 + start.microseconds
     }
     private static func owns(_ pid: Int32, root: URL) -> Bool {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
-        return URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path.hasPrefix(root.path + "/")
+        NativeProcessEvidence.resolvedExecutablePath(pid)?.hasPrefix(root.path + "/") == true
     }
 
     // Wine 11 accepts each socket client as a user process. Wait for its

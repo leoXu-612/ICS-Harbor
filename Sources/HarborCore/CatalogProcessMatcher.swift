@@ -188,14 +188,6 @@ public struct CatalogProcessMatcher {
     }
 
     public static func parseProcessList(_ output: String) throws -> [ProcessEntry] {
-        let entries = try output.split(separator: "\n").map { line in
-            let fields = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
-            guard fields.count == 2, let pid = Int32(fields[0]), pid >= 0 else {
-                throw HarborError.unavailable("无法完整读取系统进程列表。")
-            }
-            return ProcessEntry(pid: pid, command: String(fields[1]))
-        }
-        guard !entries.isEmpty else { throw HarborError.unavailable("无法读取系统进程列表。") }
-        return entries
+        try ProcessProbe.parseStrictEntries(output)
     }
 }

@@ -1,7 +1,5 @@
 import Foundation
 import AppKit
-import CoreGraphics
-import Darwin
 import HarborCore
 
 struct LaunchProbeTarget: Sendable {
@@ -16,14 +14,14 @@ struct LaunchProbeTarget: Sendable {
 enum LaunchProbe {
     static func owns(_ pid: Int32, container: ContainerRecord) -> Bool {
         let root = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
-        return executablePath(pid)?.hasPrefix(root) == true
+        return NativeProcessEvidence.resolvedExecutablePath(pid)?.hasPrefix(root) == true
     }
     static func steamClients(in c: ContainerRecord, containers: [ContainerRecord]) throws -> [Int32] {
         let engine = URL(fileURLWithPath: c.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL
         guard containers.filter({ URL(fileURLWithPath: $0.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL.path == engine.path }).count == 1 else {
             throw HarborError.unavailable("多个环境共用同一引擎路径，无法确定 Steam 会话归属。")
         }
-        return try CatalogProcessProbe.processList().filter {
+        return try ProcessProbe.strictEntries().filter {
             isSteamClientCommand($0.command) && owns($0.pid, container: c)
         }.map(\.pid)
     }
@@ -33,10 +31,10 @@ enum LaunchProbe {
     }
     static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
         let entries = ProcessProbe.entries()
-        let windows = visibleWindowPIDs()
+        let windows = NativeWindowEvidence.ownerPIDs(in: .largeOnScreen)
         var paths: [Int32: String] = [:]
         for entry in entries where entry.command.lowercased().contains(".exe") {
-            if let path = executablePath(entry.pid) { paths[entry.pid] = path }
+            if let path = NativeProcessEvidence.resolvedExecutablePath(entry.pid) { paths[entry.pid] = path }
         }
         var results: [UUID: LaunchEvidence] = [:]
         for (id, target) in targets {
@@ -91,27 +89,8 @@ enum LaunchProbe {
     private static func processStartedAt(_ pid: Int32) -> Date? {
         // Wine apps need not be registered with AppKit. Use kernel process time
         // so opening Harbor later still finds this Steam session's login event.
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))
-    }
-    private static func executablePath(_ pid: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path
-    }
-    private static func visibleWindowPIDs() -> Set<Int32> {
-        // Metadata only: no screenshots, window titles, Accessibility or screen-recording prompt.
-        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(rows.compactMap { row in
-            guard (row[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
-                  (bounds["Width"] as? Double ?? 0) > 120, (bounds["Height"] as? Double ?? 0) > 100,
-                  let pid = row[kCGWindowOwnerPID as String] as? Int32 else { return nil }
-            return pid
-        })
+        guard let start = NativeProcessEvidence.startTime(pid) else { return nil }
+        return Date(timeIntervalSince1970: Double(start.seconds))
     }
     private static func tail(_ path: String) -> String {
         guard let handle = FileHandle(forReadingAtPath: path) else { return "" }

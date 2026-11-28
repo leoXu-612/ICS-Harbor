@@ -53,18 +53,50 @@ public struct RuntimeInfo: Sendable {
 public struct ProcessEntry: Sendable { public var pid: Int32; public var command: String }
 public enum ProcessProbe {
     public static func entries() -> [ProcessEntry] {
+        guard let result = try? readProcessList(options: ["-axo"]) else { return [] }
+        return parseBestEffortEntries(String(decoding: result.bytes, as: UTF8.self))
+    }
+
+    package static func strictEntries() throws -> [ProcessEntry] {
+        let result = try readProcessList(options: ["-Aww", "-o"])
+        guard result.reason == .exit, result.status == 0,
+              let output = String(data: result.bytes, encoding: .utf8) else {
+            throw HarborError.unavailable("无法读取系统进程列表。")
+        }
+        return try parseStrictEntries(output)
+    }
+
+    private static func readProcessList(options: [String]) throws -> (bytes: Data, reason: Process.TerminationReason, status: Int32) {
         let process = Process(); let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "pid=,comm="]
+        process.arguments = options + ["pid=,comm="]
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return [] }
-        let bytes = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-        return String(decoding: bytes, as: UTF8.self).split(separator: "\n").compactMap { line in
+        try process.run()
+        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (bytes, process.terminationReason, process.terminationStatus)
+    }
+
+    static func parseBestEffortEntries(_ output: String) -> [ProcessEntry] {
+        output.split(separator: "\n").compactMap { line in
             let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
             guard parts.count == 2, let pid = Int32(parts[0]) else { return nil }
             return ProcessEntry(pid: pid, command: String(parts[1]).trimmingCharacters(in: .whitespaces))
         }
     }
+
+    static func parseStrictEntries(_ output: String) throws -> [ProcessEntry] {
+        let entries = try output.split(separator: "\n").map { line in
+            let fields = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard fields.count == 2, let pid = Int32(fields[0]), pid >= 0 else {
+                throw HarborError.unavailable("无法完整读取系统进程列表。")
+            }
+            return ProcessEntry(pid: pid, command: String(fields[1]))
+        }
+        guard !entries.isEmpty else { throw HarborError.unavailable("无法读取系统进程列表。") }
+        return entries
+    }
+
     public static func isBusy(_ container: ContainerRecord, entries: [ProcessEntry]) -> Bool {
         let original = container.wrapperPath + "/Contents/"
         let real = URL(fileURLWithPath: container.wrapperPath).resolvingSymlinksInPath().path + "/Contents/"
