@@ -89,12 +89,16 @@ Steam 游戏保留原模型与扫描策略。`WindowsApplication` 单独保存�
 9. 保存状态采用原子写入和上一版备份。坏文件不会被空状态静默覆盖。移除列表记录不删除容器内容。
 10. EXE/MSI 入口由用户在原生文件面板选择。只做文件类型和可读性检查，不把文件头验证宣称为安全认证。新安装要求 UUID 匹配的托管环境且无活跃 Wine 进程，关联环境只导入已有 EXE。
 11. 独立启动参数逐项编码，不把用户输入拼成未引用命令；禁用延迟变量展开、转义百分号、拒绝双引号与控制字符。文件仅经已有盘符访问，不为启动偷偷新增映射。移除应用只移除记录，不卸载。
+12. DXMT 专用覆盖只对有效 DXMT 后端开放，能力探测同时检查 x86_64 和 i386 实际消费组件。Harbor 在自己的数据根下预建私有着色器目录，拒绝链接逃逸，并在清理前确认该环境空闲。运行中的环境、活跃请求和缓存租约均受保护。
 
 ## 参数执行
 
-`GamePreset` 从有限枚举生成 DXMT_CONFIG 和 MTL_HUD_ENABLED，不接受任意 shell 命令。环境变量通过已有启动器的 Process.environment 传入。`HarborSessionEnvironment` 仅记录 Harbor 本次选择的变量，启动器不执行该字段；用它检测“上一款游戏有环境变量覆盖、下一款恢复默认”的热切换风险。
+游戏预设按容器和 App ID 保存。`GamePreset` 从有限枚举生成环境变量，启动时通过 `Process.environment` 传给 Sikarugir。`HarborSessionEnvironment` 记录同一组生成值，供下次启动检查与恢复。冷启动独立 Steam 恢复备份基线并清空账本；聚焦已有 Steam 保持当前会话。
 
-DXMT 选项需满足后端匹配和本地 DLL 能力检查。变更/恢复配置需要环境停止；单独冷启动 Steam 会恢复基线，聚焦已有 Steam 不重设参数。启动进度、等待提醒和置前请求属于 Harbor 行为，不需要图形修改授权。旧 metalHUD=false 预设按继承读取，旧 enabled 同步保留双开语义。
+- MetalFX 空间超分使用 `DXMT_METALFX_SPATIAL_SWAPCHAIN=1` 和 `DXMT_CONFIG` 中的 `d3d11.metalSpatialUpscaleFactor`，倍率为 1.25、1.5 或 2.0。关闭时写 0，继承时省略。支持的设备和交换链才能使用空间缩放；游戏目录中的 DXGI 拦截插件可能改变这条路径。
+- 选择 Harbor 缓存会同时传入 `DXMT_SHADER_CACHE=1` 和 `DXMT_SHADER_CACHE_PATH`。后者是 `Cache/DXMTShaders/<容器 UUID>` 的宿主绝对路径，数据库由原生 winemetal 写入。Harbor 验证两套 PE 桥接和 x86_64 Unix 模块，按 0700 建目录。该选项管理 DXMT 的 SQLite 数据库，Apple 的 Metal 缓存策略沿用启动环境。清理需核验容器、卷和进程状态。
+- DXMT 日志用 `DXMT_LOG_LEVEL` 选择小写 `none`、`error` 或 `warn`。Wine 日志沿用受控的 plist 字段 `WINEDEBUG`，调试启动静音为 `-all`。已核验的启动器在普通模式固定关闭调试输出，并为 Wine 强制写入 `ROSETTA_ADVERTISE_AVX=1`。
+- 新字段缺省均继承。旧 `metalHUD=false` 和同步 `enabled` 保持原行为。保存只改索引；实际变更要求授权与空闲，保留原始 plist 的逐字节备份。启动进度、等待提醒和置前请求仍属于 Harbor 行为。
 
 ## 验证边界
 

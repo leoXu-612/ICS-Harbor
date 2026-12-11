@@ -13,6 +13,11 @@ struct GamePresetEditor: View {
     @State private var isSaving = false
     private var container: ContainerRecord? { model.container(game.containerID) }
     private var allowed: Bool { container.map { model.canCustomize($0) } ?? false }
+    private var configuredWineLog: Bool {
+        guard let container else { return false }
+        return model.runtime[container.id]?.usesConfiguredWineLog == true
+    }
+    private var canEditDXMT: Bool { allowed && effectiveRenderer == "DXMT" }
     private var savedPresetChanged: Bool {
         savedPreset.map { $0 != model.preset(game.id) } ?? false
     }
@@ -63,11 +68,25 @@ struct GamePresetEditor: View {
                     LabeledContent("有效后端", value: effectiveRenderer)
                     Picker("DXMT 帧率上限", selection: $draft.frameLimit) {
                         ForEach(FrameLimit.allCases) { Text($0.title).tag($0) }
-                    }.disabled(!allowed || effectiveRenderer != "DXMT" || capabilities?.frameLimit != true)
+                    }.disabled(!canEditDXMT || capabilities?.frameLimit != true)
                     Picker("DXMT 强制 SDR", selection: $draft.forceSDR) {
                         ForEach(ParameterOverride.allCases) { Text($0.title).tag($0) }
-                    }.disabled(!allowed || effectiveRenderer != "DXMT" || capabilities?.forceSDR != true)
+                    }.disabled(!canEditDXMT || capabilities?.forceSDR != true)
                     Text("限帧不是保证帧率，实际节奏受显示器刷新率影响。强制 SDR 用于排查 HDR 异常；关闭它不代表启用 HDR。分辨率、画质及窗口模式请在游戏内设置。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker("MetalFX 空间超分", selection: $draft.metalFXScale) {
+                        ForEach(MetalFXScale.allCases) { Text($0.title).tag($0) }
+                    }.disabled(!canEditDXMT || capabilities?.metalFXSpatial != true)
+                    Text("先在游戏内选择较低渲染分辨率，例如 1280×800 或 720p，再选择放大倍率。Special K 等 dxgi.dll 插件可能拦截交换链，请逐游戏对照画质与帧时间。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker("DXMT 着色器缓存位置", selection: $draft.dxmtShaderCache) {
+                        Text("继承").tag(ParameterOverride.inherit)
+                        Text("Harbor 持久缓存（按环境）").tag(ParameterOverride.enabled)
+                        if draft.dxmtShaderCache == .disabled {
+                            Text("沿用引擎默认位置").tag(ParameterOverride.disabled)
+                        }
+                    }.disabled(!canEditDXMT || capabilities?.shaderCachePath != true)
+                    Text("将已转译的着色器保存在 Harbor 缓存目录。再次启动同一环境时可复用，减少重复编译造成的卡顿。")
                         .font(.caption).foregroundStyle(.secondary)
                     if let validation {
                         Text(validation).font(.caption).foregroundStyle(.orange)
@@ -82,7 +101,7 @@ struct GamePresetEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("DXMT 全屏切换处理", selection: $draft.handleAltTab) {
                         ForEach(ParameterOverride.allCases) { Text($0.title).tag($0) }
-                    }.disabled(!allowed || effectiveRenderer != "DXMT" || capabilities?.handleAltTab != true)
+                    }.disabled(!canEditDXMT || capabilities?.handleAltTab != true)
                     Text("让 DXMT 处理独占全屏下的 Alt/Cmd + Tab。游戏自行处理时通常保持继承。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -90,10 +109,17 @@ struct GamePresetEditor: View {
                     Picker("Metal 性能浮层", selection: $draft.hud) {
                         ForEach(ParameterOverride.allCases) { Text($0.title).tag($0) }
                     }.disabled(!allowed)
-                    Picker("Wine 日志等级", selection: $draft.logging) {
-                        ForEach(WineLogLevel.allCases) { Text($0.title).tag($0) }
-                    }.disabled(!allowed)
-                    Text("性能浮层的显示取决于后端与系统。错误与警告日志仅用于排查，可能增大本地日志；不会自动上传。")
+                    Picker("Wine 调试启动日志", selection: $draft.logging) {
+                        ForEach(WineLogLevel.allCases) { level in
+                            Text(level.title).tag(level).disabled(level != .inherit && !configuredWineLog)
+                        }
+                    }.disabled(!allowed || (!configuredWineLog && draft.logging == .inherit))
+                    Text(configuredWineLog ? "当前启动器使用已配置的 WINEDEBUG。静音会关闭 Wine 调试通道。" : "普通启动已静音。启动器进入调试模式后，才会使用这里保存的 Wine 日志等级。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker("DXMT 日志等级", selection: $draft.dxmtLogLevel) {
+                        ForEach(DXMTLogLevel.allCases) { Text($0.title).tag($0) }
+                    }.disabled(!canEditDXMT || capabilities?.logLevel != true)
+                    Text("此项控制 D3D11 与 DXGI 转译日志。排查渲染问题时可保留警告或错误。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("启动行为 · 只影响 Harbor") {

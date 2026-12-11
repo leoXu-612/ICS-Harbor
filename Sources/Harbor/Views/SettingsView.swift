@@ -108,6 +108,8 @@ struct SettingsView: View {
         CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
             VStack(alignment: .leading, spacing: CDSSpacing.snug) {
                 Text("存储与维护").cdsType(12, .semibold)
+                Text("清理 Cache 会移除已下载组件和可确认空闲的 DXMT 着色器缓存。清理后首次启动可能需要重新下载组件或编译着色器。使用中或无法确认状态的环境缓存会保留。")
+                    .font(.caption).foregroundStyle(.secondary)
                 ForEach(StorageMaintenance.Directory.allCases, id: \.self) { directory in
                     CDSHairline()
                     StorageMaintenanceRow(model: model, directory: directory)

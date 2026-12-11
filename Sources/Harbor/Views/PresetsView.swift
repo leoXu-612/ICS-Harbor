@@ -19,7 +19,7 @@ struct PresetsView: View {
                                      body: "使用环境最初备份的参数。存档、键位和插件不参与修改。")
                         presetColumn("DXMT 细项", subtitle: "先核对本地能力",
                                      symbol: "sparkles.tv", tint: CDSColor.marine,
-                                     body: "限帧、强制 SDR 和独占全屏切换。只开放本地组件支持的参数。")
+                                     body: "MetalFX 可放大较低分辨率的画面。按环境保存着色器缓存，供后续启动复用。实际帧率与帧时间需在游戏中测量。")
                         presetColumn("DXVK 对照", subtitle: "已授权环境 · 对照配置",
                                      symbol: "square.3.layers.3d", tint: CDSColor.info,
                                      body: "用于需要另一条图形路径的游戏。不是保证提帧的开关。")
@@ -72,7 +72,7 @@ struct PresetsView: View {
                         }
                     }
 
-                    Text("不自动安装 DLL 注入器、画质包或反作弊补丁；也不提供虚假的通用分辨率或画质开关。预设效果需要实际进入游戏验证。")
+                    Text("不自动安装 DLL 注入器、画质包或反作弊补丁；也不提供虚假的通用分辨率或画质开关。DXMT 静音会关闭转译日志。Wine 普通启动已静音，调试启动可单独关闭日志。")
                         .cdsType(10)
                         .foregroundStyle(CDSColor.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
