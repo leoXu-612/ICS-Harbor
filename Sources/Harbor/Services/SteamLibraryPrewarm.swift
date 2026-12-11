@@ -59,6 +59,12 @@ final class SteamLibraryPrewarm {
     @ObservationIgnored private var sequence: UInt64 = 0
     private let logger = Logger(subsystem: "local.harbor.desktop", category: "steam-prewarm")
 
+    var isPreparing: Bool {
+        phase == .starting || phase == .loading || phase == .checkingLibrary
+    }
+
+    var isActive: Bool { phase?.isActive == true }
+
     func phase(in container: ContainerRecord) -> Phase? {
         guard let phase, phase.isActive, session?.container.id == container.id,
               session?.container.wrapperPath == container.wrapperPath else { return nil }

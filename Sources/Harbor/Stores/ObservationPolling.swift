@@ -72,8 +72,8 @@ extension AppModel {
     }
 
     private var pollInterval: Int? {
-        let pending = pendingLaunchCount > 0 || !steamPowerRequests.isEmpty || !catalogRequests.isEmpty
-        let running = !busy.isEmpty || !liveCatalogProcesses.isEmpty || containerSignals.values.contains { $0.steamPID != nil }
+        let pending = pendingLaunchCount > 0 || steamLibraryPrewarm.isPreparing || !steamPowerRequests.isEmpty || !catalogRequests.isEmpty
+        let running = steamLibraryPrewarm.isActive || !busy.isEmpty || !liveCatalogProcesses.isEmpty || containerSignals.values.contains { $0.steamPID != nil }
             || launchProgress.values.contains { $0.isObservedRunning && launchTargets[$0.id] != nil }
         return PollingPolicy.interval(foreground: polling.foreground, pending: pending, running: running,
                                       highFrequency: UserDefaults.standard.bool(forKey: PollingPolicy.highFrequencyKey))
