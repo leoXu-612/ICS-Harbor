@@ -9,12 +9,11 @@ import AppKit
     @FocusedValue(\.selectedCatalogEntry) private var catalogEntry
 
     var body: some Scene {
-        WindowGroup("Harbor", id: "main") {
+        HarborMainWindow {
             ContentView(model: model)
                 .preferredColorScheme(colorScheme)
                 .onAppear { delegate.model = model }
         }
-        .defaultSize(width: 1200, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) { Button("创建运行环境…") { model.presentCreate() }.keyboardShortcut("n") }
             CommandMenu("资料库") {
@@ -40,9 +39,30 @@ import AppKit
                 Divider()
                 Button("导出脱敏诊断…") { model.exportDiagnostics() }
             }
-            CommandGroup(replacing: .help) { Button("Harbor 使用指南") { model.section = .guide }.keyboardShortcut("?", modifiers: .command) }
+            HarborHelpCommands(model: model)
         }
         Settings { SettingsView(model: model, appearance: $appearance).preferredColorScheme(colorScheme) }
+    }
+}
+
+struct HarborMainWindow<Content: View>: Scene {
+    @ViewBuilder let content: () -> Content
+
+    var body: some Scene {
+        WindowGroup("Harbor", id: "main", content: content)
+            .defaultSize(width: 1200, height: 800)
+            .windowResizability(.contentMinSize)
+    }
+}
+
+struct HarborHelpCommands: Commands {
+    let model: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button("Harbor 使用指南") { model.section = .guide }
+                .keyboardShortcut("?", modifiers: .command)
+        }
     }
 }
 

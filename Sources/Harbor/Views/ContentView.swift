@@ -4,6 +4,10 @@ import HarborCore
 struct ContentView: View {
     @Bindable var model: AppModel
 
+    nonisolated static var sidebarSources: [AppSection] {
+        CatalogSource.allCases.filter(\.isAvailable).map(AppSection.source)
+    }
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -11,8 +15,9 @@ struct ContentView: View {
         } detail: {
             detail
         }
+        .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
-        .frame(minWidth: 1000, minHeight: 680)
+        .frame(minWidth: 780, minHeight: 560)
         .tint(CDSColor.marine)
         .sheet(isPresented: $model.showCreate) { CreateContainerView(model: model) }
         .sheet(isPresented: $model.showBind) { BindDriveView(model: model) }
@@ -32,7 +37,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     navGroup("资料库", items: [.library])
-                    navGroup("来源", items: CatalogSource.allCases.map(AppSection.source))
+                    navGroup("来源", items: Self.sidebarSources)
                     navGroup("管理", items: [.containers, .activity])
                     navGroup("帮助", items: [.guide, .presets])
                 }
@@ -78,21 +83,43 @@ struct ContentView: View {
                 .padding(.bottom, 4)
 
             ForEach(items) { item in
-                HStack(spacing: 3) {
-                    SidebarRow(
-                        item: item,
-                        selected: model.section == item,
-                        note: sidebarNote(item)
-                    ) {
-                        model.navigate(item)
-                    }
-                    if item == .source(.steam), model.installedSteamEnvironments.count == 1,
-                       let container = model.installedSteamEnvironments.first {
-                        SteamPowerToggle(model: model, container: container, compact: true)
-                            .padding(.trailing, 3)
-                    }
+                if item == .source(.steam) {
+                    steamSidebarRow
+                } else {
+                    sidebarRow(item)
                 }
             }
+        }
+    }
+
+    private func sidebarRow(_ item: AppSection) -> some View {
+        SidebarRow(item: item, selected: model.section == item, note: sidebarNote(item)) {
+            model.navigate(item)
+        }
+    }
+
+    @ViewBuilder private var steamSidebarRow: some View {
+        let environments = model.installedSteamEnvironments
+        if let container = environments.first, environments.count == 1 {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    sidebarRow(.source(.steam))
+                    SteamPowerToggle(model: model, container: container, compact: true)
+                        .padding(.trailing, 3)
+                }
+                steamSidebarRowWithControls(environments)
+            }
+        } else if environments.isEmpty {
+            sidebarRow(.source(.steam))
+        } else {
+            steamSidebarRowWithControls(environments)
+        }
+    }
+
+    private func steamSidebarRowWithControls(_ environments: [ContainerRecord]) -> some View {
+        HStack(spacing: 3) {
+            sidebarRow(.source(.steam))
+            SteamQuickControls(model: model, environments: environments)
         }
     }
 
@@ -209,11 +236,6 @@ struct ContentView: View {
                 .help("重新读取环境与磁盘状态")
                 .disabled(model.isRefreshing)
 
-                Button { model.navigate(.guide) } label: {
-                    Label("使用指南", systemImage: "questionmark.circle")
-                }
-                .labelStyle(.titleAndIcon)
-
                 Menu {
                     Button("安装 Windows 软件…", systemImage: "shippingbox") {
                         model.openSourceSettings(.local)
@@ -242,7 +264,6 @@ struct ContentView: View {
         switch section {
         case .source(.steam): String(model.games.count)
         case .source(.local): String(model.applications.count)
-        case .source(let source) where !source.isAvailable: "规划中"
         case .activity: model.pendingLaunchCount > 0 ? String(model.pendingLaunchCount) : nil
         default: nil
         }
@@ -252,11 +273,19 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: source.symbol).foregroundStyle(CDSColor.marine)
-                Text(source.title).cdsType(17, .semibold)
-                if source == .steam { SteamSourcePower(model: model) }
-                Spacer()
+                Text(source.title).cdsType(17, .semibold).fixedSize()
+                if source == .steam {
+                    let environments = model.installedSteamEnvironments
+                    if !environments.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            SteamSourcePower(model: model)
+                            SteamQuickControls(model: model, environments: environments)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
                 if source.isAvailable {
-                    SourceTabs(settings: $model.sourceSettingsVisible)
+                    SourceTabs(settings: $model.sourceSettingsVisible).fixedSize()
                 } else {
                     Text("规划中").cdsType(12).foregroundStyle(CDSColor.textSecondary)
                 }
@@ -312,6 +341,54 @@ private struct SourceTabs: View {
 
 // MARK: - 侧栏行
 
+private struct SteamQuickControls: View {
+    let model: AppModel
+    let environments: [ContainerRecord]
+    @State private var presented = false
+
+    var body: some View {
+        Button {
+            presented.toggle()
+        } label: {
+            Image(systemName: "power")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(CDSColor.marine)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Steam 快捷控制")
+        .accessibilityValue("\(environments.count) 个环境")
+        .help("查看各环境的 Steam 状态与开关")
+        .popover(isPresented: $presented, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Steam 客户端").cdsType(13, .semibold)
+                    .padding(.horizontal, 14)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(environments) { container in
+                            HStack(spacing: 10) {
+                                Text(container.name)
+                                    .cdsType(12)
+                                    .lineLimit(1)
+                                    .help(container.name)
+                                Spacer(minLength: 6)
+                                SteamPowerToggle(model: model, container: container)
+                                    .fixedSize()
+                            }
+                            .frame(height: 38)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .frame(height: CGFloat(min(5, environments.count)) * 38)
+            }
+            .padding(.vertical, 12)
+            .frame(width: 330)
+        }
+    }
+}
+
 private struct SidebarRow: View {
     let item: AppSection
     let selected: Bool
@@ -353,6 +430,8 @@ private struct SidebarRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(CDSMotion.honoring(reduceMotion, CDSMotion.press), value: hovering)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(note ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

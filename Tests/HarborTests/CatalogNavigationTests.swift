@@ -61,10 +61,9 @@ final class CatalogNavigationTests: XCTestCase {
     }
 
     func testSourceSidebarOrderAndLabels() {
-        let sections = CatalogSource.allCases.map(AppSection.source)
-        XCTAssertEqual(sections, [.source(.steam), .source(.local), .source(.epic), .source(.gog)])
-        XCTAssertEqual(sections.map(\.title), ["Steam", "本地导入", "Epic Games", "GOG"])
-        XCTAssertEqual(sections.map(\.symbol),
-                       ["circle.hexagongrid.fill", "tray.and.arrow.down", "shield.lefthalf.filled", "square.grid.3x3.square"])
+        let sections = ContentView.sidebarSources
+        XCTAssertEqual(sections, [.source(.steam), .source(.local)])
+        XCTAssertEqual(sections.map(\.title), ["Steam", "本地导入"])
+        XCTAssertEqual(sections.map(\.symbol), ["circle.hexagongrid.fill", "tray.and.arrow.down"])
     }
 }

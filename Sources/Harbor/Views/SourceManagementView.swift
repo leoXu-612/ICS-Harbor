@@ -14,6 +14,7 @@ struct SourceManagementView: View {
                 case .local: localSettings
                 case .epic, .gog: upcomingSettings
                 }
+                if source.isAvailable { upcomingSources }
             }
             .padding(CDSSpacing.page)
             .frame(maxWidth: 900, alignment: .leading)
@@ -33,7 +34,7 @@ struct SourceManagementView: View {
                     Task { await model.refresh() }
                 }
                 .cdsButton(.outline, size: .sm)
-                .disabled(model.isRefreshing || model.isWorking)
+                .disabled(model.isRefreshing || model.hasGlobalTask)
                 .help("重新扫描所有环境的 Steam 清单，同时按已保存的绑定检查缺失盘符。")
             }
             capability("doc.text.magnifyingglass", "读取本机游戏库清单", "只列出环境已登记的内容，不同步账号的云端收藏。")
@@ -45,7 +46,7 @@ struct SourceManagementView: View {
                 Menu {
                     Button("关联已有环境…") { model.linkContainer() }
                     Button("创建 Steam 环境…") { model.presentCreate(.steam) }
-                        .disabled(model.isWorking)
+                        .disabled(model.hasGlobalTask)
                 } label: { Label("添加环境", systemImage: "plus") }
                 .fixedSize()
             }
@@ -83,11 +84,11 @@ struct SourceManagementView: View {
                 .disabled(model.state.containers.isEmpty)
             TaskHint(title: "运行 EXE 或 MSI 安装包", message: "在已准备的托管环境中安装。安装结束后，再导入实际程序的 EXE。",
                      symbol: "shippingbox", actionTitle: "选择安装包…") { model.showInstallApplication = true }
-                .disabled(!model.state.containers.contains(where: { $0.origin == .managed }) || model.isWorking)
+                .disabled(!model.state.containers.contains(where: { $0.origin == .managed && !model.isWorking(in: $0.id) }))
             if !model.state.containers.contains(where: { $0.origin == .managed }) {
                 Button("创建通用运行环境…", systemImage: "plus") { model.presentCreate() }
                     .cdsButton(.outline, size: .sm)
-                    .disabled(model.isWorking)
+                    .disabled(model.hasGlobalTask)
             }
             Button("管理运行环境", systemImage: "square.3.layers.3d") { model.navigate(.containers) }
                 .cdsButton(.ghost, size: .sm)
@@ -112,6 +113,18 @@ struct SourceManagementView: View {
                         Button("编辑入口…") { model.editApplication(app) }.cdsButton(.outline, size: .sm)
                     }
                     CDSHairline()
+                }
+            }
+        }
+    }
+
+    private var upcomingSources: some View {
+        VStack(alignment: .leading, spacing: CDSSpacing.snug) {
+            CDSSectionHeader(title: "规划中的来源")
+            HStack(spacing: CDSSpacing.tight) {
+                ForEach(CatalogSource.allCases.filter { !$0.isAvailable }, id: \.self) { planned in
+                    Button(planned.title, systemImage: planned.symbol) { model.navigate(.source(planned)) }
+                        .cdsButton(.outline, size: .sm)
                 }
             }
         }
