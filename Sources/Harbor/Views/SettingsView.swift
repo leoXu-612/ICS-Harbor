@@ -5,8 +5,20 @@ struct SettingsView: View {
     @Binding var appearance: String
 
     @AppStorage("prewarmSteamContainer") private var prewarmSteamContainer = ""
+    @AppStorage("catalogPrimaryLaunch") private var catalogPrimaryLaunch = true
+    @AppStorage(PollingPolicy.highFrequencyKey) private var highFrequency = false
 
     var body: some View {
+        ScrollView {
+            settings
+                .padding(CDSSpacing.section)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 560, height: 640)
+        .background(CDSColor.surface1)
+    }
+
+    private var settings: some View {
         VStack(alignment: .leading, spacing: CDSSpacing.roomy) {
             CDSPageHeader(title: "设置", subtitle: "外观、数据与版本信息。")
 
@@ -28,6 +40,10 @@ struct SettingsView: View {
                 }
             }
 
+            interactionSettings
+            energySettings
+            storageSettings
+
             CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
                 VStack(alignment: .leading, spacing: CDSSpacing.snug) {
                     Text("数据与隐私").cdsType(12, .semibold)
@@ -37,7 +53,7 @@ struct SettingsView: View {
                     CDSHairline()
                     CDSKeyValue(label: "诊断日志", value: "仅本机保存")
                     HStack(spacing: CDSSpacing.tight) {
-                        Button("打开数据目录") { model.reveal(AppPaths.root.path) }
+                        Button("打开数据目录") { model.reveal(model.paths.dataRoot.path) }
                             .cdsButton(.outline, size: .sm)
                         Button("导出脱敏诊断…") { model.exportDiagnostics() }
                             .cdsButton(.outline, size: .sm)
@@ -61,11 +77,119 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            Spacer(minLength: 0)
         }
-        .padding(CDSSpacing.section)
-        .frame(width: 560, height: 520)
-        .background(CDSColor.surface1)
+    }
+
+    private var interactionSettings: some View {
+        CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
+            VStack(alignment: .leading, spacing: CDSSpacing.snug) {
+                Text("交互偏好").cdsType(12, .semibold)
+                Picker("双击或按回车", selection: $catalogPrimaryLaunch) {
+                    Text("启动或前置窗口").tag(true)
+                    Text("仅选中查看详情").tag(false)
+                }
+            }
+        }
+    }
+
+    private var energySettings: some View {
+        CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
+            VStack(alignment: .leading, spacing: CDSSpacing.snug) {
+                Text("后台与节能").cdsType(12, .semibold)
+                Picker("状态同步", selection: $highFrequency) {
+                    Text("智能节能（推荐）").tag(false)
+                    Text("始终保持高频同步").tag(true)
+                }
+            }
+        }
+    }
+
+    private var storageSettings: some View {
+        CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
+            VStack(alignment: .leading, spacing: CDSSpacing.snug) {
+                Text("存储与维护").cdsType(12, .semibold)
+                ForEach(StorageMaintenance.Directory.allCases, id: \.self) { directory in
+                    CDSHairline()
+                    StorageMaintenanceRow(model: model, directory: directory)
+                }
+            }
+        }
+    }
+}
+
+private struct StorageMaintenanceRow: View {
+    let model: AppModel
+    let directory: StorageMaintenance.Directory
+    @State private var size: Int64?
+    @State private var sizeError: String?
+    @State private var clearError: String?
+    @State private var removedCount: Int?
+    @State private var isMeasuring = true
+    @State private var isClearing = false
+
+    private var label: String {
+        switch directory {
+        case .cache: return "缓存（Cache）"
+        case .logs: return "日志（Logs）"
+        case .launchRequests: return "启动请求（LaunchRequests）"
+        case .testReports: return "测试报告（TestReports）"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: CDSSpacing.tight) {
+                CDSKeyValue(label: label, value: size.map(Format.bytes) ?? (isMeasuring ? "正在计算…" : "未知"))
+                Button(isClearing ? "正在清理…" : "清理…", action: clear)
+                    .cdsButton(.outline, size: .sm)
+                    .accessibilityLabel("清理\(label)")
+                    .disabled(isMeasuring || isClearing)
+            }
+            if let sizeError {
+                Text("无法读取占用空间：\(sizeError)").font(.caption).foregroundStyle(CDSColor.warning)
+            }
+            if let clearError {
+                Text("清理失败：\(clearError)").font(.caption).foregroundStyle(CDSColor.warning)
+            } else if let removedCount {
+                Text("已清理 \(removedCount) 个文件。").font(.caption).foregroundStyle(CDSColor.textSecondary)
+            }
+        }
+        .task {
+            if !isClearing { await measure() }
+        }
+    }
+
+    private func measure() async {
+        isMeasuring = true
+        defer { isMeasuring = false }
+        do {
+            let measuredSize = try await model.storage.size(of: directory)
+            guard !Task.isCancelled else { return }
+            size = measuredSize
+            sizeError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            size = nil
+            sizeError = error.localizedDescription
+        }
+    }
+
+    private func clear() {
+        guard !isClearing, !isMeasuring,
+              Panels.confirm(title: "清理\(label)？", message: "会清理这个目录中可删除的文件，保留活跃任务和新写入的文件。", action: "清理") else { return }
+        let cutoff = Date()
+        let protection = model.storageProtection
+        isClearing = true
+        clearError = nil
+        removedCount = nil
+        Task {
+            defer { isClearing = false }
+            do {
+                removedCount = try await model.storage.clear(directory, protecting: protection, before: cutoff)
+            } catch {
+                clearError = error.localizedDescription
+            }
+            await measure()
+        }
     }
 }

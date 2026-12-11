@@ -6,9 +6,15 @@ struct GamePresetEditor: View {
     let game: GameRecord
     @Environment(\.dismiss) private var dismiss
     @State private var draft = GamePreset()
+    @State private var savedPreset: GamePreset?
     @State private var capabilities: DXMTCapabilities?
+    @State private var showRestartGuidance = false
+    @State private var isCheckingRuntime = false
     private var container: ContainerRecord? { model.container(game.containerID) }
     private var allowed: Bool { container.map { model.canCustomize($0) } ?? false }
+    private var savedPresetChanged: Bool {
+        savedPreset.map { $0 != model.preset(game.id) } ?? false
+    }
     private var effectiveRenderer: String {
         if draft.renderer != .inherit { return draft.renderer.title }
         return container.map { model.originalRenderer($0) } ?? "待确认"
@@ -28,7 +34,7 @@ struct GamePresetEditor: View {
                     Text(game.name).cdsType(11.5).foregroundStyle(CDSColor.textSecondary).lineLimit(2)
                 }
                 Spacer(minLength: CDSSpacing.tight)
-                if draft != model.preset(game.id) {
+                if let savedPreset, draft != savedPreset {
                     CDSPill(title: "未保存", symbol: "circle.fill", color: CDSColor.warning)
                 }
             }
@@ -41,6 +47,7 @@ struct GamePresetEditor: View {
                     if let container, !allowed {
                         Label("关联环境尚未授权参数管理", systemImage: "lock.shield").font(.callout.weight(.medium))
                         Button("备份并允许管理此环境…") { model.authorizeRuntimeParameters(container) }
+                            .disabled(model.isWorking(in: container.id))
                         Text("只备份和管理有限图形参数，不改变关联身份，不动存档、键位或插件。下面的启动行为无需这项授权。")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
@@ -99,6 +106,14 @@ struct GamePresetEditor: View {
                 }
             }.formStyle(.grouped)
             CDSHairline()
+            if savedPresetChanged {
+                guidance {
+                    Text("已保存的预设在此窗口打开后更新。请载入当前预设后再编辑。")
+                    Button("载入当前预设", action: loadCurrentPreset).cdsButton(.outline, size: .sm)
+                }
+            } else if showRestartGuidance, draft == savedPreset, let container {
+                restartGuidance(in: container)
+            }
             HStack(spacing: CDSSpacing.tight) {
                 Button("恢复默认") { draft = GamePreset() }.cdsButton(.ghost, size: .md)
                 Button("载入上次保存") {
@@ -107,20 +122,108 @@ struct GamePresetEditor: View {
                 .cdsButton(.ghost, size: .md)
                 .disabled(model.state.previousPresets[game.id] == nil)
                 Spacer()
-                Button("取消") { dismiss() }.cdsButton(.ghost, size: .md)
-                Button("保存预设") { if model.savePreset(draft, for: game) { dismiss() } }
+                Button(showRestartGuidance && draft == savedPreset ? "完成" : "取消") { dismiss() }
+                    .cdsButton(.ghost, size: .md)
+                Button("保存预设", action: save)
                     .cdsButton(.primary, size: .md)
-                    .disabled(draft == model.preset(game.id) || validation != nil || (!allowed && draft.modifiesRuntime))
+                    .disabled(savedPreset == nil || draft == savedPreset || savedPresetChanged || isCheckingRuntime ||
+                              validation != nil || (!allowed && draft.modifiesRuntime))
             }
             .padding(.horizontal, CDSSpacing.roomy)
             .padding(.vertical, 14)
         }
         .frame(width: 660, height: 720)
         .background(CDSColor.surface1)
-            .onAppear { draft = model.preset(game.id) }
-            .task {
-                guard let container else { return }
-                capabilities = await Task.detached(priority: .utility) { DXMTCapabilities.read(container) }.value
+        .onAppear {
+            if savedPreset == nil { loadCurrentPreset() }
+        }
+        .task {
+            guard let container else { return }
+            capabilities = await Task.detached(priority: .utility) { DXMTCapabilities.read(container) }.value
+        }
+        .task(id: isCheckingRuntime) {
+            guard isCheckingRuntime else { return }
+            guard let container else { isCheckingRuntime = false; return }
+            await model.syncObservations()
+            guard !Task.isCancelled else { return }
+            isCheckingRuntime = false
+            if container == self.container, !savedPresetChanged, draft == savedPreset, runtimeStatus(in: container) == .idle {
+                dismiss()
             }
+        }
+    }
+
+    private func loadCurrentPreset() {
+        let current = model.preset(game.id)
+        savedPreset = current
+        draft = current
+        showRestartGuidance = false
+        isCheckingRuntime = false
+    }
+
+    private func save() {
+        guard let savedPreset, draft != savedPreset, !savedPresetChanged, !isCheckingRuntime else { return }
+        let runtimeChanged = draft.renderer != savedPreset.renderer || draft.sync != savedPreset.sync ||
+            draft.frameLimit != savedPreset.frameLimit || draft.forceSDR != savedPreset.forceSDR ||
+            draft.handleAltTab != savedPreset.handleAltTab
+        guard model.savePreset(draft, for: game) else { return }
+        self.savedPreset = draft
+        guard runtimeChanged, container != nil else { dismiss(); return }
+        showRestartGuidance = true
+        isCheckingRuntime = true
+    }
+
+    private enum RuntimeStatus: Equatable {
+        case steam(SteamProcessIdentity), wine, idle, unknown
+    }
+
+    private func runtimeStatus(in container: ContainerRecord) -> RuntimeStatus {
+        let id = container.id
+        let signal = model.containerSignals[id]
+        let observation = model.polling.steamSamples[id]?.observation
+        if case .running(let client) = observation {
+            guard model.steamExitWatches[id]?.client == client, signal?.steamPID == client.pid else { return .unknown }
+            return .steam(client)
+        }
+        if signal?.steamPID != nil { return .unknown }
+        if model.busy.contains(id) || signal?.runtimeRunning == true || signal?.gamePID != nil { return .wine }
+        return observation == .inconclusive || model.polling.latestSnapshot == nil ? .unknown : .idle
+    }
+
+    private func restartGuidance(in container: ContainerRecord) -> some View {
+        guidance {
+            if isCheckingRuntime {
+                Text("预设已保存。正在检查此环境的运行状态…")
+            } else if model.steamPowerRequests[container.id] == false {
+                Text("预设已保存。正在等待此环境的 Steam 正常退出…")
+            } else {
+                switch runtimeStatus(in: container) {
+                case .steam(let client):
+                    Text("预设已保存。请先退出此环境的 Steam 及其他 Windows 程序，再启动此游戏以应用新参数。")
+                    Button("正常退出此环境的 Steam") {
+                        guard self.container == container, runtimeStatus(in: container) == .steam(client),
+                              !model.steamPowerDisabled(container) else { return }
+                        model.requestSteamExit(container, displayedPID: client.pid)
+                    }
+                    .cdsButton(.outline, size: .sm)
+                    .disabled(model.steamPowerDisabled(container))
+                case .wine:
+                    Text("预设已保存。此环境仍有 Wine 进程，未检测到可退出的 Steam 客户端。请先正常退出相关 Windows 程序，新参数会在环境空闲后下次启动时应用。")
+                case .idle:
+                    Text("预设已保存。下次从 Harbor 启动此游戏时会应用新参数。")
+                case .unknown:
+                    Text("预设已保存。暂时无法确认此环境的运行状态。若仍有 Windows 程序在运行，请先手动正常退出。")
+                }
+            }
+        }
+    }
+
+    private func guidance<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: CDSSpacing.tight, content: content)
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CDSSpacing.roomy)
+            .padding(.vertical, CDSSpacing.snug)
+            .background(CDSColor.surface3)
     }
 }
