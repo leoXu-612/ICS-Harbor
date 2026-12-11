@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HarborCore
 import XCTest
 @testable import Harbor
 
@@ -208,5 +209,215 @@ final class StorageMaintenanceTests: XCTestCase {
 
         let removed = try await service.clear(.cache, protecting: .init())
         XCTAssertEqual(removed, 1)
+    }
+
+    private func shaderContainer(in root: URL, name: String = "Fixture", withPrefix: Bool = true) throws -> ContainerRecord {
+        let container = ContainerRecord(name: name, wrapperPath: root.appendingPathComponent(name + ".app").path)
+        if withPrefix { try fs.createDirectory(atPath: container.prefix, withIntermediateDirectories: true) }
+        return container
+    }
+
+    private func shaderDB(for container: ContainerRecord, using storage: StorageMaintenance) async throws -> URL {
+        let prepared = try await storage.prepareShaderCache(for: container.id)
+        defer { withExtendedLifetime(prepared.lease) {} }
+        let db = prepared.directory.appendingPathComponent("shaders_fixture.db")
+        try Data("fixture cache".utf8).write(to: db)
+        return db
+    }
+
+    func testPrepareShaderCacheCreatesPrivateStablePerContainerPaths() async throws {
+        let root = try fixture()
+        let storage = StorageMaintenance(root: root)
+        let id = UUID()
+        async let first = storage.prepareShaderCache(for: id)
+        async let repeated = storage.prepareShaderCache(for: id)
+        let (one, two) = try await (first, repeated)
+        let otherID = UUID()
+        let other = try await storage.prepareShaderCache(for: otherID)
+        let shaderRoot = root.appendingPathComponent("Cache/DXMTShaders", isDirectory: true)
+
+        XCTAssertEqual(one.directory, shaderRoot.appendingPathComponent(id.uuidString, isDirectory: true))
+        XCTAssertEqual(two.directory, one.directory)
+        XCTAssertEqual(other.directory, shaderRoot.appendingPathComponent(otherID.uuidString, isDirectory: true))
+        for directory in [shaderRoot, one.directory, other.directory] {
+            var info = stat()
+            XCTAssertEqual(lstat(directory.path, &info), 0)
+            XCTAssertEqual(info.st_mode & S_IFMT, S_IFDIR)
+            XCTAssertEqual(info.st_mode & 0o7777, 0o700)
+            XCTAssertEqual(info.st_uid, geteuid())
+        }
+    }
+
+    func testPrepareShaderCacheRejectsSymlinksAtEveryDirectoryBoundary() async throws {
+        let id = UUID()
+        for boundary in ["Harbor", "Harbor/Nested", "Harbor/Nested/Cache", "Harbor/Nested/Cache/DXMTShaders",
+                         "Harbor/Nested/Cache/DXMTShaders/\(id.uuidString)"] {
+            let fixture = try fixture()
+            let link = fixture.appendingPathComponent(boundary)
+            let target = fixture.appendingPathComponent("Outside", isDirectory: true)
+            try write("Outside/Nested/keep", in: fixture)
+            let parent = link.deletingLastPathComponent()
+            try fs.createDirectory(at: parent, withIntermediateDirectories: true)
+            if parent.lastPathComponent == "DXMTShaders" {
+                try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
+            }
+            try fs.createSymbolicLink(at: link, withDestinationURL: target)
+            let storage = StorageMaintenance(root: fixture.appendingPathComponent("Harbor/Nested"))
+
+            do {
+                _ = try await storage.prepareShaderCache(for: id)
+                XCTFail("Accepted shader cache through \(boundary)")
+            } catch StorageMaintenance.CacheError.unsafeShaderCache {
+                // A link below the opened Harbor root.
+            } catch let error as POSIXError {
+                XCTAssertTrue(error.code == .ELOOP || error.code == .ENOTDIR)
+            }
+            XCTAssertEqual(try fs.contentsOfDirectory(atPath: target.path), ["Nested"])
+            XCTAssertEqual(try fs.contentsOfDirectory(atPath: target.appendingPathComponent("Nested").path), ["keep"])
+            XCTAssertNoThrow(try fs.destinationOfSymbolicLink(atPath: link.path))
+        }
+    }
+
+    func testUnsafeShaderDatabaseAndSidecarsPreventPreparationAndClear() async throws {
+        let root = try fixture()
+        let container = try shaderContainer(in: root)
+        let storage = StorageMaintenance(root: root, requireIdle: { _, _ in })
+        let db = try await shaderDB(for: container, using: storage)
+        let outside = try write("Outside/keep", in: root)
+        let journal = db.deletingLastPathComponent().appendingPathComponent(db.lastPathComponent + "-wal")
+
+        for hardLink in [false, true] {
+            if hardLink {
+                try fs.linkItem(at: outside, to: journal)
+            } else {
+                try fs.createSymbolicLink(at: journal, withDestinationURL: outside)
+            }
+            do {
+                _ = try await storage.prepareShaderCache(for: container.id)
+                XCTFail("Accepted a linked shader database sidecar")
+            } catch StorageMaintenance.CacheError.unsafeShaderCache {}
+            let removed = try await storage.clear(.cache, protecting: .init(containers: [container]),
+                                                  before: Date().addingTimeInterval(1))
+            XCTAssertEqual(removed, 0)
+            XCTAssertTrue(fs.fileExists(atPath: db.path))
+            XCTAssertTrue(fs.fileExists(atPath: journal.path))
+            XCTAssertEqual(try Data(contentsOf: outside), Data("old".utf8))
+            try fs.removeItem(at: journal)
+        }
+
+        try fs.setAttributes([.posixPermissions: 0o755], ofItemAtPath: db.deletingLastPathComponent().path)
+        do {
+            _ = try await storage.prepareShaderCache(for: container.id)
+            XCTFail("Accepted a shader cache with non-private permissions")
+        } catch StorageMaintenance.CacheError.unsafeShaderCache {}
+        XCTAssertTrue(fs.fileExists(atPath: db.path))
+    }
+
+    func testShaderCacheLeaseBlocksClearUntilReleased() async throws {
+        let root = try fixture()
+        let container = try shaderContainer(in: root)
+        let storage = StorageMaintenance(root: root, requireIdle: { _, _ in })
+        var prepared: (directory: URL, lease: StorageMaintenance.CacheUse)? =
+            try await storage.prepareShaderCache(for: container.id)
+        let directory = try XCTUnwrap(prepared?.directory)
+        let db = directory.appendingPathComponent("shaders_fixture.db")
+        try Data("fixture cache".utf8).write(to: db)
+        let protection = StorageMaintenance.Protection(containers: [container])
+        let cutoff = Date().addingTimeInterval(1)
+
+        do {
+            _ = try await storage.clear(.cache, protecting: protection, before: cutoff)
+            XCTFail("Clear must refuse while prepare's lease is held")
+        } catch StorageMaintenance.CacheError.inUse {
+            XCTAssertTrue(fs.fileExists(atPath: db.path))
+        }
+        withExtendedLifetime(prepared) {}
+        prepared = nil
+        let removed = try await storage.clear(.cache, protecting: protection, before: cutoff)
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(fs.fileExists(atPath: directory.path))
+    }
+
+    func testShaderCacheClearExcludesConcurrentPrepareDuringIdleCheck() async throws {
+        let root = try fixture()
+        let container = try shaderContainer(in: root)
+        let checkingIdle = expectation(description: "clear reached the fresh idle check")
+        let allowRemoval = DispatchSemaphore(value: 0)
+        let storage = StorageMaintenance(root: root) { _, _ in
+            checkingIdle.fulfill()
+            guard allowRemoval.wait(timeout: .now() + 5) == .success else {
+                throw HarborError.unavailable("Fixture idle check timed out")
+            }
+        }
+        let db = try await shaderDB(for: container, using: storage)
+        let cutoff = Date().addingTimeInterval(1)
+        async let clearing = storage.clear(.cache, protecting: .init(containers: [container]), before: cutoff)
+        await fulfillment(of: [checkingIdle], timeout: 5)
+        do {
+            _ = try await storage.prepareShaderCache(for: container.id)
+            XCTFail("Prepare must refuse while a clear owns the cache")
+        } catch StorageMaintenance.CacheError.clearing {}
+        allowRemoval.signal()
+        let removed = try await clearing
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(fs.fileExists(atPath: db.path))
+        let prepared = try await storage.prepareShaderCache(for: container.id)
+        XCTAssertEqual(prepared.directory.path, db.deletingLastPathComponent().path)
+    }
+
+    func testShaderCacheClearPreservesWorkingLiveAndUnverifiedContainersAfterRestart() async throws {
+        let root = try fixture()
+        let idle = try shaderContainer(in: root, name: "Idle")
+        let working = try shaderContainer(in: root, name: "Working")
+        let live = try shaderContainer(in: root, name: "Live")
+        let unverified = try shaderContainer(in: root, name: "Unverified")
+        let offline = try shaderContainer(in: root, name: "Offline", withPrefix: false)
+        let unregistered = try shaderContainer(in: root, name: "Unregistered")
+        let initialStorage = StorageMaintenance(root: root)
+        let removedDB = try await shaderDB(for: idle, using: initialStorage)
+        var preserved: [URL] = []
+        for container in [working, live, unverified, offline, unregistered] {
+            preserved.append(try await shaderDB(for: container, using: initialStorage))
+        }
+        let ordinary = try write("Cache/component.tar", in: root)
+        let engine = URL(fileURLWithPath: live.layout.wineRoot, isDirectory: true)
+        try fs.createDirectory(at: engine, withIntermediateDirectories: true)
+        let executable = engine.appendingPathComponent("wine64")
+        try fs.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        // Sign the disposable executable so macOS permits native process sampling.
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", executable.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+        let child = Process()
+        child.executableURL = executable
+        child.arguments = ["15"]
+        try child.run()
+        defer {
+            if child.isRunning { child.terminate() }
+            child.waitUntilExit()
+        }
+        let identity = try XCTUnwrap(RuntimeMaintenance.ProcessIdentity.read(child.processIdentifier, before: Date()))
+        XCTAssertEqual(identity.executable, executable.path)
+
+        let restartedStorage = StorageMaintenance(root: root) { container, message in
+            switch container.id {
+            case idle.id: return
+            case live.id: try RuntimeMaintenance.requireIdle(container, message: message)
+            case unverified.id: throw HarborError.unavailable("Incomplete process evidence")
+            default: XCTFail("Should preserve \(container.name) before probing for runtime activity")
+            }
+        }
+        let protection = StorageMaintenance.Protection(containers: [idle, working, live, unverified, offline],
+                                                       workingContainerIDs: [working.id])
+
+        let removed = try await restartedStorage.clear(.cache, protecting: protection, before: Date().addingTimeInterval(1))
+        XCTAssertEqual(removed, 2)
+        XCTAssertFalse(fs.fileExists(atPath: ordinary.path))
+        XCTAssertFalse(fs.fileExists(atPath: removedDB.path))
+        for db in preserved { XCTAssertTrue(fs.fileExists(atPath: db.path), db.path) }
+        XCTAssertTrue(child.isRunning)
     }
 }

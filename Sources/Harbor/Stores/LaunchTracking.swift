@@ -47,7 +47,7 @@ extension AppModel {
     }
 
     private nonisolated static func applySteamLaunchGraphics(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset,
-                                                              backupRoot: URL, observedRunning: Bool? = nil) throws {
+                                                              backupRoot: URL, observedRunning: Bool? = nil, shaderCacheDirectory: URL? = nil) throws {
         // A cold, client-only launch restores the original baseline.
         // Showing an already-running Steam must not reset its session.
         if game == nil, observedRunning ?? RuntimeMaintenance.isBusyForGraphics(container) { return }
@@ -55,7 +55,7 @@ extension AppModel {
             try RuntimeMaintenance.requireIdle(container, message: "此容器仍有后台进程。先在游戏内保存并退出 Steam，再应用预设。Harbor 不会中断正在运行的游戏。")
         }
         try RuntimeMaintenance.applyGraphics(preset, container: container, backupRoot: backupRoot,
-                                             leaveBusyConfiguration: game == nil)
+                                             leaveBusyConfiguration: game == nil, shaderCacheDirectory: shaderCacheDirectory)
     }
 
     nonisolated static func observeLaunch(_ target: LaunchProbeTarget, id: UUID,
@@ -126,9 +126,22 @@ extension AppModel {
                     self.focusLaunch(record.id)
                     return
                 }
-                try await Task.detached(priority: .userInitiated) {
+                let cache: (directory: URL, lease: StorageMaintenance.CacheUse)?
+                if preset.dxmtShaderCache == .enabled {
+                    cache = try await storage.prepareShaderCache(for: container.id)
+                } else {
+                    cache = nil
+                }
+                // Bridge preparation to dispatch, even while the display preflight is suspended.
+                // Afterward the task registry and a fresh Wine check protect the session's cache.
+                defer { withExtendedLifetime(cache?.lease) {} }
+                try checkRequest()
+                let directory = cache?.directory
+                let environment = try await Task.detached(priority: .userInitiated) {
                     try Self.applySteamLaunchGraphics(container, game: game, preset: preset, backupRoot: backupRoot,
-                                                       observedRunning: evidence.runtimeRunning || evidence.steamPID != nil)
+                                                       observedRunning: evidence.runtimeRunning || evidence.steamPID != nil,
+                                                       shaderCacheDirectory: directory)
+                    return try preset.runtimeEnvironment(shaderCacheDirectory: directory)
                 }.value
                 try checkRequest()
                 if let game, game.appID == NierDisplayConfiguration.appID {
@@ -152,7 +165,7 @@ extension AppModel {
                     try checkRequest()
                 }
                 await self.dispatchLaunch(container: container, game: game, activityID: record.id, owner: owner,
-                                          target: target, runtimeEnvironment: preset.runtimeEnvironment, authorized: isCurrent)
+                                          target: target, runtimeEnvironment: environment, authorized: isCurrent)
             } catch {
                 guard self.launchProgress[record.id]?.isPending == true else { return }
                 self.failLaunch(record.id, reason: error.localizedDescription)

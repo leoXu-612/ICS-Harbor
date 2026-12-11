@@ -50,8 +50,8 @@ enum RuntimeMaintenance {
     }
 
     static func applyGraphics(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL,
-                              leaveBusyConfiguration: Bool = false) throws {
-        try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot) {
+                              leaveBusyConfiguration: Bool = false, shaderCacheDirectory: URL? = nil) throws {
+        try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, shaderCacheDirectory: shaderCacheDirectory) {
             if leaveBusyConfiguration { return !isBusyForGraphics(container) }
             try requireIdle(container, message: "切换或恢复预设需要先结束这个容器。运行中的环境未被修改。")
             return true

@@ -14,7 +14,12 @@ import Observation
     var storageProtection: StorageMaintenance.Protection {
         var ids = preparingCommandFiles.union(taskRegistry.protectedActivityIDs).union(launchTargets.keys)
         ids.formUnion(launchProgress.values.filter { $0.isPending || $0.isObservedRunning }.map(\.id))
-        return .init(taskIDs: ids, requestNames: taskRegistry.protectedRequestNames)
+        let containers = state.containers
+        let active = containers.filter {
+            isWorking(in: $0.id) || busy.contains($0.id) || containerSignals[$0.id]?.steamPID != nil
+        }
+        return .init(taskIDs: ids, requestNames: taskRegistry.protectedRequestNames,
+                     containers: containers, workingContainerIDs: Set(active.map(\.id)))
     }
     var state = AppState()
     var games: [GameRecord] = []
