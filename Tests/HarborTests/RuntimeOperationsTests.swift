@@ -37,7 +37,7 @@ final class RuntimeOperationsTests: XCTestCase {
 
         XCTAssertFalse(model.isWorking(in: first.id))
         let owner = try XCTUnwrap(model.reserveMaintenance(in: first))
-        defer { model.taskRegistry.release(owner) }
+        model.taskRegistry.release(owner)
     }
 
     @MainActor

@@ -162,7 +162,7 @@ final class ContainerTaskTests: XCTestCase {
     }
 
     @MainActor
-    func testSpawnFailureReturnsFalseAndReleasesItsContainer() throws {
+    func testSpawnFailureReturnsFalseAndReleasesItsContainer() async throws {
         let (model, root, first, second) = try fixture()
         XCTAssertFalse(model.run(title: "Missing launcher", containerID: first.containerID,
                                  executable: root.appendingPathComponent("does-not-exist").path, arguments: [],

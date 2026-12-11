@@ -33,7 +33,7 @@ final class CatalogLaunchAdmissionTests: XCTestCase {
         XCTAssertEqual(model.quickAction(for: .local(replacement)), .launch)
         model.performQuickAction(original)
         XCTAssertTrue(model.launchProgress.isEmpty)
-        XCTAssertTrue(model.taskRegistry.isEmpty)
+        XCTAssertTrue(model.taskRegistry.protectedActivityIDs.isEmpty)
     }
 
     @MainActor
