@@ -8,10 +8,13 @@ final class ContainerTaskTests: XCTestCase {
     private func fixture() throws -> (AppModel, URL, WindowsApplication, WindowsApplication) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("HarborTaskTests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let first = ContainerRecord(name: "A", wrapperPath: root.appendingPathComponent("A.app").path, origin: .managed)
         let second = ContainerRecord(name: "B", wrapperPath: root.appendingPathComponent("B.app").path, origin: .managed)
         let model = AppModel(store: StateStore(root: root), initialState: AppState())
+        addTeardownBlock {
+            await model.flushWrites()
+            try FileManager.default.removeItem(at: root)
+        }
         var apps: [WindowsApplication] = []
         for c in [first, second] {
             let app = WindowsApplication(containerID: c.id, name: c.name,

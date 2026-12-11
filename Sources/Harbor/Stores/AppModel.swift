@@ -640,12 +640,16 @@ import Observation
             return true
         } catch {
             _ = taskRegistry.finishSpawn(permit, activityID: id, owner: work)
-            if trackedLaunch, launchProgress[id]?.isPending != true { return false }
+            if trackedLaunch, launchProgress[id]?.isPending != true {
+                await flushWrites()
+                return false
+            }
             let reason = error is CancellationError ? "请求已取消或运行环境已改变，未启动进程。" : error.localizedDescription
             errorMessage = reason
             recordTaskFailure(id, reason: reason)
             if trackedLaunch { failLaunch(id, reason: reason) }
             save()
+            await flushWrites()
             return false
         }
     }
