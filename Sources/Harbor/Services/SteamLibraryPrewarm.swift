@@ -3,10 +3,11 @@ import Foundation
 import HarborCore
 import Observation
 import OSLog
+import os
 
 @MainActor @Observable
 final class SteamLibraryPrewarm {
-    enum Phase: String {
+    enum Phase: String, Sendable {
         case starting, loading = "W", checkingLibrary = "C", ready = "R", visible = "V"
         case wrongDrive = "P", refused = "I", launchFailed = "E", timedOut = "T", windowLost = "L", ended = "X"
 
@@ -34,7 +35,7 @@ final class SteamLibraryPrewarm {
         }
     }
 
-    enum Reveal: String {
+    enum Reveal: String, Sendable {
         case shown, opened, unfocused, unavailable
 
         var title: String {
@@ -47,16 +48,27 @@ final class SteamLibraryPrewarm {
         }
     }
 
-    private struct Session {
+    private struct Session: Sendable {
         let container: ContainerRecord
         let directory: URL
         let launched: ContinuousClock.Instant
+        private let stopped = OSAllocatedUnfairLock(initialState: false)
+
+        func cancel() { stopped.withLock { $0 = true } }
+
+        func checkActive() throws {
+            guard !stopped.withLock({ $0 }) else { throw CancellationError() }
+        }
     }
 
+    // Serialize sidecar writes and cleanup. A stop during preparation queues
+    // removal behind the writer, including when that writer creates the directory late.
+    nonisolated private static let io = DispatchQueue(label: "local.harbor.steam-prewarm", qos: .userInitiated)
     private var phase: Phase?
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var sequence: UInt64 = 0
+    @ObservationIgnored private var shuttingDown = false
     private let logger = Logger(subsystem: "local.harbor.desktop", category: "steam-prewarm")
 
     var isPreparing: Bool {
@@ -72,32 +84,39 @@ final class SteamLibraryPrewarm {
     }
 
     func start(in container: ContainerRecord, onChange: @escaping @MainActor (Phase) -> Void) async throws {
+        guard !shuttingDown else { throw CancellationError() }
         guard session == nil else { throw HarborError.unavailable("Steam 游戏库已在预热。") }
         let directory = URL(fileURLWithPath: "/private/tmp/harbor-steam-" + UUID().uuidString, isDirectory: true)
         let started = Session(container: container, directory: directory, launched: .now)
         session = started
         phase = .starting
-        let launcher = Process()
+        let launcher: Process
         do {
-            let helper = try await Task.detached(priority: .utility) {
-                guard let resource = ShippedResource.steamLibraryPrewarm.url() else {
-                    throw HarborError.unavailable("缺少 Steam 游戏库预热组件。")
+            launcher = try await withTaskCancellationHandler {
+                try await Self.withIO {
+                    try started.checkActive()
+                    guard let resource = ShippedResource.steamLibraryPrewarm.url() else {
+                        throw HarborError.unavailable("缺少 Steam 游戏库预热组件。")
+                    }
+                    let identity = try Self.identity(in: container)
+                    let fm = FileManager.default
+                    try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    let helper = directory.appendingPathComponent(ShippedResource.steamLibraryPrewarm.rawValue)
+                    try fm.copyItem(at: resource, to: helper)
+                    try Self.write(identity, named: "identity", in: directory)
+                    try Self.renewLease(in: directory)
+                    let launcher = Process()
+                    launcher.executableURL = URL(fileURLWithPath: container.launcher)
+                    launcher.arguments = ["WSS-installer", helper.path]
+                    launcher.standardOutput = FileHandle.nullDevice
+                    launcher.standardError = FileHandle.nullDevice
+                    try started.checkActive()
+                    try launcher.run()
+                    return launcher
                 }
-                let identity = try Self.identity(in: container)
-                let fm = FileManager.default
-                try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                let helper = directory.appendingPathComponent(ShippedResource.steamLibraryPrewarm.rawValue)
-                try fm.copyItem(at: resource, to: helper)
-                try Self.write(identity, named: "identity", in: directory)
-                try Self.renewLease(in: directory)
-                return helper
-            }.value
+            } onCancel: { started.cancel() }
+            try Task.checkCancellation()
             guard session?.directory == directory else { throw CancellationError() }
-            launcher.executableURL = URL(fileURLWithPath: container.launcher)
-            launcher.arguments = ["WSS-installer", helper.path]
-            launcher.standardOutput = FileHandle.nullDevice
-            launcher.standardError = FileHandle.nullDevice
-            try launcher.run()
         } catch {
             if session?.directory == directory { stop() }
             throw error
@@ -107,12 +126,13 @@ final class SteamLibraryPrewarm {
             while !Task.isCancelled {
                 guard let self, self.session?.directory == directory else { return }
                 do {
-                    let (next, recent) = try await Task.detached(priority: .utility) {
+                    let (next, recent) = try await Self.withIO {
+                        try started.checkActive()
                         let phase = Self.readPhase(in: directory)
                         let recent = Self.hasRecentPulse(in: directory)
                         try Self.renewLease(in: directory)
                         return (phase, recent)
-                    }.value
+                    }
                     guard !Task.isCancelled, self.session?.directory == directory else { return }
                     if let next, next != self.phase {
                         self.phase = next
@@ -157,15 +177,17 @@ final class SteamLibraryPrewarm {
         do {
             // The click issues only this atomic write. The resident helper already
             // holds the original Steam process and selected window in its prefix.
-            try await Task.detached(priority: .userInitiated) {
+            try await Self.withIO {
+                try session.checkActive()
                 try Self.write([token, Self.expires(after: wait)], named: "reveal", in: session.directory)
-            }.value
+            }
             while ContinuousClock.now < deadline {
-                let result = await Task.detached(priority: .userInitiated) {
-                    [Reveal.shown, .opened, .unfocused].first {
+                let result = try await Self.withIO {
+                    try session.checkActive()
+                    return [Reveal.shown, .opened, .unfocused].first {
                         Self.readToken(named: $0.rawValue, in: session.directory) == token
                     }
-                }.value
+                }
                 if let result, self.session?.directory == session.directory {
                     let elapsed = Self.milliseconds(since: started)
                     logger.info("Steam reveal \(result.rawValue, privacy: .public) in \(elapsed) ms")
@@ -185,12 +207,28 @@ final class SteamLibraryPrewarm {
         monitor?.cancel()
         monitor = nil
         if let session {
+            session.cancel()
             // Removing the lease stops the helper, including when Steam is still
             // running. An unclean Harbor exit is covered by the lease deadline.
-            try? FileManager.default.removeItem(at: session.directory)
+            Self.io.async { try? FileManager.default.removeItem(at: session.directory) }
         }
         phase = nil
         session = nil
+    }
+
+    /// Close the service and drain queued lease cleanup before application termination.
+    func shutdown() async {
+        shuttingDown = true
+        stop()
+        await withCheckedContinuation { continuation in
+            Self.io.async { continuation.resume() }
+        }
+    }
+
+    nonisolated private static func withIO<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            io.async { continuation.resume(with: Result(catching: work)) }
+        }
     }
 
     nonisolated private static func identity(in container: ContainerRecord) throws -> [UInt64] {

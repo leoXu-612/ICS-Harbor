@@ -3,6 +3,7 @@ import Observation
 import OSLog
 import Darwin
 import HarborCore
+import os
 
 @MainActor @Observable final class TrafficMonitor {
     var flows: [TrafficFlow] = []
@@ -206,12 +207,10 @@ private enum TrafficSampler {
 }
 
 /// A single owned child with bounded memory and lifetime. The serial reader runs
-/// off the main actor and Swift's cooperative executor; cancellation sends TERM
-/// immediately and escalates to KILL after 150 ms. No shell or privilege helper.
-private final class TrafficCommand: @unchecked Sendable {
-    private let lock = NSLock()
-    private var child: Process?
-    private var cancelled = false
+/// off the main actor and Swift's cooperative executor. It sends TERM on the
+/// next worker pass and escalates to KILL after 150 ms.
+private final class TrafficCommand: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     static func run(_ executable: String, arguments: [String], timeout: TimeInterval, outputLimit: Int, allowedExitCodes: Set<Int32> = [0]) async throws -> String {
         let command = TrafficCommand()
@@ -222,17 +221,10 @@ private final class TrafficCommand: @unchecked Sendable {
                     catch { continuation.resume(throwing: error) }
                 }
             }
-        } onCancel: { command.cancel() }
-    }
-
-    private func cancel() {
-        lock.lock(); defer { lock.unlock() }
-        cancelled = true
-        if let child, child.isRunning { child.terminate() }
-    }
-    private var isCancelled: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return cancelled
+        } onCancel: {
+            // Task.cancel() invokes this synchronously, including from stop().
+            command.cancelled.withLock { $0 = true }
+        }
     }
 
     private func execute(_ executable: String, arguments: [String], timeout: TimeInterval, outputLimit: Int, allowedExitCodes: Set<Int32>) throws -> String {
@@ -248,14 +240,10 @@ private final class TrafficCommand: @unchecked Sendable {
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw TrafficSamplingError.launch }
         defer {
-            lock.lock(); child = nil; lock.unlock()
             try? pipe.fileHandleForReading.close(); try? pipe.fileHandleForWriting.close()
         }
-        lock.lock()
-        if cancelled { lock.unlock(); throw CancellationError() }
-        do { try process.run() } catch { lock.unlock(); throw TrafficSamplingError.launch }
-        child = process
-        lock.unlock()
+        guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
+        do { try process.run() } catch { throw TrafficSamplingError.launch }
         try? pipe.fileHandleForWriting.close()
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var output = Data(), buffer = [UInt8](repeating: 0, count: 16384)
@@ -275,7 +263,7 @@ private final class TrafficCommand: @unchecked Sendable {
                 }
             }
             let now = ProcessInfo.processInfo.systemUptime
-            if isCancelled { failure = CancellationError() }
+            if cancelled.withLock({ $0 }) { failure = CancellationError() }
             if failure == nil, now >= deadline { failure = TrafficSamplingError.timeout }
             if failure != nil {
                 if terminationAt == nil {
