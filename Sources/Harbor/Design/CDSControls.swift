@@ -103,18 +103,6 @@ extension View {
     }
 }
 
-/// 旧命名兼容：分区磁贴按压反馈
-struct HarborTileButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reducedMotion
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reducedMotion ? 0.985 : 1)
-            .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.85 : 1)
-            .animation(CDSMotion.honoring(reducedMotion, CDSMotion.press), value: configuration.isPressed)
-    }
-}
-
 // MARK: - 表面
 
 /// A tinted native material for navigation and transient panels. Apply it only
@@ -375,52 +363,6 @@ struct CDSIntro: View {
     }
 }
 
-// MARK: - 搜索 / 输入字段
-
-struct CDSField: View {
-    var prompt: String
-    @Binding var text: String
-    var symbol: String? = "magnifyingglass"
-
-    @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: CDSSpacing.tight) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(focused ? CDSColor.marine : CDSColor.textMuted)
-            }
-            TextField(prompt, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundStyle(CDSColor.textPrimary)
-                .tint(CDSColor.marine)
-                .focused($focused)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    focused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(CDSColor.textMuted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(CDSColor.surface3, in: RoundedRectangle(cornerRadius: CDSRadius.panel, style: .continuous))
-        .cdsHairlineBorder(radius: CDSRadius.panel,
-                           color: focused ? CDSColor.marine : CDSColor.borderStrong,
-                           width: focused ? 2 : nil)
-        .animation(CDSMotion.honoring(reduceMotion, CDSMotion.press), value: focused)
-    }
-}
-
 // MARK: - 提示条
 
 struct CDSNotice: View {
@@ -456,50 +398,6 @@ struct CDSNotice: View {
             RoundedRectangle(cornerRadius: CDSRadius.panel, style: .continuous)
                 .strokeBorder(tone.opacity(0.18), lineWidth: 1)
         }
-    }
-}
-
-// MARK: - 可选中卡片
-
-struct CDSCardSurface: ViewModifier {
-    var selected: Bool
-    var hovering: Bool
-    var radius: CGFloat = CDSRadius.xl
-
-    func body(content: Content) -> some View {
-        content
-            .background(selected ? CDSColor.selectedRow : CDSColor.surface2,
-                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .cdsHairlineBorder(radius: radius,
-                               color: selected ? CDSColor.marine : hovering ? CDSColor.borderStrong : CDSColor.border,
-                               width: selected ? 1.5 : nil)
-    }
-}
-
-extension View {
-    func cdsCard(selected: Bool = false, hovering: Bool = false, radius: CGFloat = CDSRadius.xl) -> some View {
-        modifier(CDSCardSurface(selected: selected, hovering: hovering, radius: radius))
-    }
-}
-
-// MARK: - 滚动边缘渐隐
-
-struct CDSScrollFade<Content: View>: View {
-    var fade: CGFloat = 14
-    @ViewBuilder var content: Content
-    @Environment(\.displayScale) private var scale
-
-    var body: some View {
-        content
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: fade)
-                    Rectangle().fill(.black)
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: fade)
-                }
-            }
     }
 }
 
@@ -591,25 +489,4 @@ struct SheetHeader: View {
 
 func sheetHeader(title: String, subtitle: String, symbol: String) -> SheetHeader {
     SheetHeader(title: title, subtitle: subtitle, symbol: symbol)
-}
-
-// MARK: - 菜单按钮标签（Menu 不吸收 ButtonStyle，单独给表面）
-
-struct CDSMenuLabel: View {
-    var title: String
-    var symbol: String = "plus"
-    var variant: CDSButtonStyle.Variant = .primary
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-            Text(title).font(.system(size: 13, weight: .medium))
-            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).opacity(0.75)
-        }
-        .foregroundStyle(variant == .primary ? CDSColor.textOnAccent : CDSColor.textPrimary)
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(variant == .primary ? CDSColor.marine : CDSColor.fillSecondary,
-                    in: RoundedRectangle(cornerRadius: CDSRadius.lg, style: .continuous))
-    }
 }

@@ -36,13 +36,30 @@ flowchart TD
 | 目录启停、Steam 开关 | CatalogProcessMatcher、CatalogActions、SteamPower | 未采样、歧义、进程不存在与唯一匹配分开；快照用于显示，动作执行前再取证 |
 | 流量及图标 | TrafficMonitor、TrafficTelemetry；Views 的图像缓存 | 按采样会话、文件键缓存。流量窗口关闭或失焦按视图策略停止采样 |
 | 选择、过滤器、表单、外观 | AppModel、UnifiedCatalogView、SwiftUI 场景 | 临时选择及表单由界面持有；appearance 经 AppStorage 持久化 |
-| 本地运行、配置写入、外部数据 | LaunchPolicy、RuntimeControl、DriveMapper、WindowsCommand | 写入前检查授权与占用；bootstrap 独立核验托管目标。没有远程账号或 HTTP API |
+| 本地运行、配置写入、外部数据 | LaunchPolicy、RuntimeControl、DriveMapper、WindowsCommand | 图形配置写入前验证授权与运行状态。盘符恢复按已绑定卷 UUID 仅补缺失映射；bootstrap 独立核验托管目标。没有远程账号或 HTTP API |
 | 诊断与错误 | HarborError、LogRedactor、AppModel 活动日志、OSLog | 用户收到本地化结果，导出时脱敏；采样未知和实际零值分开 |
 | 构建与外部契约 | Package.swift、script/Info.plist、bootstrap.sh、script/catalog-window-closer | SwiftPM 声明 target；Info.plist 提供包版本和安装要求。固定组件及 C 助手与 Wine 引擎匹配 |
 
 原生 AppKit 面板与 SwiftUI 视图处于可执行 target，HarborCore 库和 XCTest 无反向 target 依赖。视图可使用 Core 的值类型和只读查询。专用 EXE、CMD、C# 和 shell 资源承担 Windows 端或安装阶段职责。变更启动协议时同时检查 opt-in 夹具。新增来源时先区分展示分类、真实来源、运行环境和启动记录。
 
-实施批次、证据及待确认事项见 [治理记录](ARCHITECTURE-PROGRESS.md)。
+模块边界与取舍见 [决策记录](ARCHITECTURE-DECISIONS.md)，实施批次、证据及待确认事项见 [治理记录](ARCHITECTURE-PROGRESS.md)。
+
+## 按改动定位实现
+
+| 改动对象 | 首先查看 | 对照测试或消费者 |
+| --- | --- | --- |
+| Steam 清单、离线库、卷路径与原生库冲突 | VDFParser、SteamScanner、VolumeScanner、DriveMapper | CoreTests、DriveReconnectTests；刷新与发起启动分别读取最新事实 |
+| 托管与关联容器、运行就绪 | ContainerRecord、WrapperLayout、ContainerDiscovery、RuntimeInfo、RuntimeControl | RuntimeReadinessTests、WrapperLayoutTests、PresetTests；bootstrap 和 runtime-probe.cmd 是跨进程生产者 |
+| 渲染器、同步、HUD、DXMT 参数 | GamePreset、LaunchPolicy、DXMTCapabilities | 参数编辑器、启动检查、原始 plist 备份和 PresetTests |
+| 独立程序、安装器与传参 | WindowsApplication、WindowsCommand、ApplicationManagement | ApplicationTests；Windows 启动请求按 argv 编码，安装退出码与实际可用性分开 |
+| 启动与会话观察 | LaunchTracking、LaunchProgress、SteamSignals、LaunchProbe、SteamPower | LaunchProgressTests；任务提交、实际窗口、终止跟踪分别处理 |
+| 目录启动与关闭 | CatalogActions、CatalogProcessProbe、CatalogProcessMatcher、CatalogWindowCloser | CatalogProcessMatcherTests、窗口证据测试与 script/catalog-window-closer/tests；关闭前复核身份 |
+| 实时网络 | TrafficMonitor、TrafficTelemetry 的解析、归属与速率归约 | TrafficTelemetryTests；应用按观察窗口控制采样 |
+| NieR 显示预检、EXE 图标 | NierDisplayPreflight、NierDisplayProbeRequest、NierDisplayConfiguration、WindowsExecutableIcon | NierDisplayTests、WindowsExecutableIconTests；显示预检与通用应用启动分别验收 |
+| 设计与交互 | DESIGN.md、CDSTokens、CDSControls、ContentView、UnifiedCatalogView | 颜色与尺寸以设计代码为准；列表选中、过滤和打开详情须一起检查 |
+| 存储、诊断与构建 | StateStore、AppModel、LogRedactor、AppPaths、Info.plist、script | 索引回滚与旧数据夹具、日志脱敏、真实打包资源布局及独立驱动 |
+
+并行改动以表中的业务概念分工。改到旧版 JSON、Windows 命令字节、plist 受控字段、卷绑定或固定资源名时，先跑对应的兼容夹具，再跑完整测试。保留不同读写契约的实现，例如 PID 所有者查询和界面窗口可见性可以共享原始证据，不能共用一个“正在运行”标志。
 
 ## 交互归属
 

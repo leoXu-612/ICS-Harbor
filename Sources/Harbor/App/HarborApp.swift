@@ -42,7 +42,7 @@ import AppKit
             }
             CommandGroup(replacing: .help) { Button("Harbor 使用指南") { model.section = .guide }.keyboardShortcut("?", modifiers: .command) }
         }
-        Settings { SettingsView(model: model).preferredColorScheme(colorScheme) }
+        Settings { SettingsView(model: model, appearance: $appearance).preferredColorScheme(colorScheme) }
     }
 }
 

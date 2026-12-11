@@ -44,7 +44,7 @@ struct GamePresetEditor: View {
                         Text("只备份和管理有限图形参数，不改变关联身份，不动存档、键位或插件。下面的启动行为无需这项授权。")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Label("原始参数可恢复 · 修改前另存备份", systemImage: "checkmark.shield").font(.caption).foregroundStyle(Color.harborSignal)
+                        Label("原始参数可恢复 · 修改前另存备份", systemImage: "checkmark.shield").font(.caption).foregroundStyle(CDSColor.signal)
                     }
                 }
                 Section("显示与性能") {

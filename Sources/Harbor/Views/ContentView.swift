@@ -13,7 +13,7 @@ struct ContentView: View {
         }
         .navigationTitle("")
         .frame(minWidth: 1000, minHeight: 680)
-        .tint(CDSColor.clay)
+        .tint(CDSColor.marine)
         .sheet(isPresented: $model.showCreate) { CreateContainerView(model: model) }
         .sheet(isPresented: $model.showBind) { BindDriveView(model: model) }
         .sheet(isPresented: $model.showAddApplication) { ApplicationEditor(model: model) }
@@ -50,10 +50,10 @@ struct ContentView: View {
         HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: CDSRadius.panel, style: .continuous)
-                    .fill(CDSColor.claySubtle)
+                    .fill(CDSColor.marineSubtle)
                 Image(systemName: "sailboat.fill")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(CDSColor.clay)
+                    .foregroundStyle(CDSColor.marine)
             }
             .frame(width: 32, height: 32)
             .accessibilityHidden(true)
@@ -183,7 +183,7 @@ struct ContentView: View {
 
             if model.isWorking {
                 HStack(spacing: 9) {
-                    ProgressView().controlSize(.small).tint(CDSColor.clay)
+                    ProgressView().controlSize(.small).tint(CDSColor.marine)
                     Text(model.activeStage)
                         .cdsType(11)
                         .foregroundStyle(CDSColor.textSecondary)
@@ -251,7 +251,7 @@ struct ContentView: View {
     @ViewBuilder private func sourcePage(_ source: CatalogSource) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: source.symbol).foregroundStyle(CDSColor.clay)
+                Image(systemName: source.symbol).foregroundStyle(CDSColor.marine)
                 Text(source.title).cdsType(17, .semibold)
                 if source == .steam { SteamSourcePower(model: model) }
                 Spacer()
@@ -296,11 +296,11 @@ private struct SourceTabs: View {
             }
         } label: {
             Text(title).cdsType(12, value == settings ? .semibold : .regular)
-                .foregroundStyle(value == settings ? CDSColor.clay : CDSColor.textSecondary)
+                .foregroundStyle(value == settings ? CDSColor.marine : CDSColor.textSecondary)
                 .padding(.horizontal, 13).frame(height: 25)
                 .background {
                     if value == settings {
-                        Capsule().fill(CDSColor.claySubtle).matchedGeometryEffect(id: "tab", in: highlight)
+                        Capsule().fill(CDSColor.marineSubtle).matchedGeometryEffect(id: "tab", in: highlight)
                     }
                 }
                 .contentShape(Capsule())
@@ -326,7 +326,7 @@ private struct SidebarRow: View {
             HStack(spacing: 9) {
                 Image(systemName: item.symbol)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selected ? CDSColor.clay : CDSColor.textSecondary)
+                    .foregroundStyle(selected ? CDSColor.marine : CDSColor.textSecondary)
                     .frame(width: 16)
                 Text(item.title)
                     .cdsType(12.5, selected ? .medium : .regular)
@@ -335,16 +335,16 @@ private struct SidebarRow: View {
                 if let note {
                     Text(note)
                         .cdsType(10, .medium, mono: true)
-                        .foregroundStyle(CDSColor.clay)
+                        .foregroundStyle(CDSColor.marine)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(CDSColor.claySubtle, in: Capsule())
+                        .background(CDSColor.marineSubtle, in: Capsule())
                 }
             }
             .padding(.horizontal, 9)
             .frame(height: 30)
             .background(
-                selected ? CDSColor.claySubtle
+                selected ? CDSColor.marineSubtle
                          : hovering ? CDSColor.fillGhostHover : .clear,
                 in: RoundedRectangle(cornerRadius: CDSRadius.lg, style: .continuous)
             )

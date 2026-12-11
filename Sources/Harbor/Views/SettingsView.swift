@@ -2,9 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var model: AppModel
-    @AppStorage("appearance") private var appearance = "system"
-
-    private var appearanceBinding: Binding<String> { $appearance }
+    @Binding var appearance: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: CDSSpacing.roomy) {
@@ -13,7 +11,7 @@ struct SettingsView: View {
             CDSSurface(level: .two, radius: CDSRadius.xl, padding: CDSSpacing.base) {
                 VStack(alignment: .leading, spacing: CDSSpacing.snug) {
                     Text("外观").cdsType(12, .semibold)
-                    CDSSegmented(selection: appearanceBinding, items: [
+                    CDSSegmented(selection: $appearance, items: [
                         .init(value: "system", title: "跟随系统"),
                         .init(value: "light", title: "浅色"),
                         .init(value: "dark", title: "深色")

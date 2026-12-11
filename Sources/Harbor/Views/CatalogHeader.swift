@@ -78,7 +78,7 @@ struct CatalogHeader: View {
         .background(CDSColor.surface3, in: RoundedRectangle(cornerRadius: CDSRadius.lg))
         .overlay {
             RoundedRectangle(cornerRadius: CDSRadius.lg)
-                .strokeBorder(searchFocused ? CDSColor.clay : CDSColor.border)
+                .strokeBorder(searchFocused ? CDSColor.marine : CDSColor.border)
                 .allowsHitTesting(false)
         }
     }
@@ -128,7 +128,7 @@ struct CatalogHeader: View {
             Label("收藏", systemImage: filter.favoritesOnly ? "star.fill" : "star")
         }
         .toggleStyle(.button)
-        .tint(CDSColor.clay)
+        .tint(CDSColor.marine)
         .help("只显示已收藏的内容")
         .fixedSize()
     }

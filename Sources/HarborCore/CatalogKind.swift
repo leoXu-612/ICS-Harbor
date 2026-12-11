@@ -5,7 +5,7 @@ public enum CatalogKind: String, Codable, CaseIterable, Sendable {
     public var title: String { self == .game ? "游戏" : "应用" }
 }
 public extension WindowsApplication {
-    var catalogKey: String { "local:" + id.uuidString }
+    var catalogKey: String { CatalogRecord.ID.local(id).catalogKey }
 }
 public extension AppState {
     func kind(for key: String, default fallback: CatalogKind) -> CatalogKind {

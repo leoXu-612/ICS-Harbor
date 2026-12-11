@@ -53,8 +53,8 @@ struct TrafficFlowView: View {
             Text(application.map { "范围：\($0.name) 与同环境共享进程" } ?? "范围：所有 Harbor 运行环境")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 0) {
-                metric("下载", value: hasRates ? rate(download) : "—", color: .harborSignal)
-                metric("上传", value: hasRates ? rate(upload) : "—", color: .harbor)
+                metric("下载", value: hasRates ? rate(download) : "—", color: CDSColor.signal)
+                metric("上传", value: hasRates ? rate(upload) : "—", color: CDSColor.marine)
                 metric("进程 CPU", value: monitor.sampledAt == nil ? "—" : String(format: "%.1f%%", processes.reduce(0) { $0 + $1.cpuPercent }), color: .primary)
                 metric("进程内存", value: monitor.sampledAt == nil ? "—" : (processes.isEmpty ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(processes.reduce(UInt64(0)) { $0 + $1.rssBytes }), countStyle: .memory)), color: .primary)
             }
@@ -75,8 +75,8 @@ struct TrafficFlowView: View {
             }
             if let flow = flows.first(where: { $0.id == selectedID }) { details(flow) }
             HStack(alignment: .top, spacing: 12) {
-                Label("下载", systemImage: "arrow.left").foregroundStyle(Color.harborSignal)
-                Label("上传", systemImage: "arrow.right").foregroundStyle(Color.harbor)
+                Label("下载", systemImage: "arrow.left").foregroundStyle(CDSColor.signal)
+                Label("上传", systemImage: "arrow.right").foregroundStyle(CDSColor.marine)
                 Spacer(minLength: 4)
                 Text("线宽按对数缩放 · 光点表示方向").foregroundStyle(.secondary)
             }.font(.caption)
@@ -141,7 +141,7 @@ struct TrafficFlowView: View {
                     Canvas { context, size in
                         for (index, flow) in rows.enumerated() {
                             let start = CGPoint(x: left+56, y: sourceY(flow.pid)), end = CGPoint(x: right-75, y: endY(index))
-                            for (amount, direction, color, shift) in [(flow.uploadBps, 1.0, Color.harbor, -4.0), (flow.downloadBps, -1.0, Color.harborSignal, 4.0)] {
+                            for (amount, direction, color, shift) in [(flow.uploadBps, 1.0, CDSColor.marine, -4.0), (flow.downloadBps, -1.0, CDSColor.signal, 4.0)] {
                                 let a = CGPoint(x: start.x, y: start.y+shift), b = CGPoint(x: end.x, y: end.y+shift)
                                 let c = CGPoint(x: a.x+(b.x-a.x)*0.5, y:a.y), d = CGPoint(x: a.x+(b.x-a.x)*0.5, y:b.y)
                                 var path = Path(); path.move(to:a); path.addCurve(to:b,control1:c,control2:d)
@@ -178,8 +178,8 @@ struct TrafficFlowView: View {
                             Text(flow.remoteEndpoint).font(.system(size:11,weight:.medium,design:.monospaced)).lineLimit(1).truncationMode(.middle)
                             Text(flow.hasRateBaseline ? "↓ \(rate(flow.downloadBps))  ↑ \(rate(flow.uploadBps))" : "建立流量基线…").font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                         }.padding(9).frame(width:154,alignment:.leading)
-                            .background(selectedID == flow.id ? CDSColor.claySubtle : CDSColor.surface3, in: RoundedRectangle(cornerRadius: CDSRadius.md, style: .continuous))
-                            .overlay { RoundedRectangle(cornerRadius: CDSRadius.md, style: .continuous).strokeBorder(selectedID == flow.id ? CDSColor.clay : CDSColor.border, lineWidth: 1) }
+                            .background(selectedID == flow.id ? CDSColor.marineSubtle : CDSColor.surface3, in: RoundedRectangle(cornerRadius: CDSRadius.md, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: CDSRadius.md, style: .continuous).strokeBorder(selectedID == flow.id ? CDSColor.marine : CDSColor.border, lineWidth: 1) }
                     }.buttonStyle(.plain).help("查看 \(flow.remoteEndpoint) 连接详情")
                         .accessibilityLabel(flow.hasRateBaseline && monitor.failure == nil ? "\(flow.processName) 到 \(flow.remoteEndpoint)，下载 \(rate(flow.downloadBps))，上传 \(rate(flow.uploadBps))" : "\(flow.processName) 到 \(flow.remoteEndpoint)，速率暂不可用")
                         .position(x:right,y:endY(index))

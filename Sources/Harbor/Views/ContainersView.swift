@@ -17,7 +17,7 @@ struct ContainersView: View {
                     }
                     .menuStyle(.button)
                     .buttonStyle(.borderedProminent)
-                    .tint(CDSColor.clay)
+                    .tint(CDSColor.marine)
                     .controlSize(.large)
                     .fixedSize()
                 }

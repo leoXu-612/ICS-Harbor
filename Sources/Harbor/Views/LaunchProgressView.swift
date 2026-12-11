@@ -87,7 +87,7 @@ struct LaunchProgressView: View {
             CDSProgressBar(
                 fraction: progress.checkpoints.isEmpty ? 0
                     : Double(progress.completedCount) / Double(progress.checkpoints.count),
-                tint: progress.outcome == .failed ? CDSColor.fault : CDSColor.clay
+                tint: progress.outcome == .failed ? CDSColor.fault : CDSColor.marine
             )
             .accessibilityLabel("启动检查点")
             .accessibilityValue("已确认 \(progress.completedCount) 项，共 \(progress.checkpoints.count) 项；不是耗时百分比")
@@ -124,7 +124,7 @@ struct LaunchProgressView: View {
                     .cdsType(10, mono: true)
                     .foregroundStyle(CDSColor.textPrimary)
             }
-            CDSProgressBar(fraction: transfer.fraction, tint: CDSColor.clay, height: 3)
+            CDSProgressBar(fraction: transfer.fraction, tint: CDSColor.marine, height: 3)
             Text("记录于 \(transfer.recordedAt.formatted(date: .omitted, time: .standard))；Steam 未写入新计数时，此数值不会变化。")
                 .cdsType(9.5)
                 .foregroundStyle(CDSColor.textMuted)
@@ -197,6 +197,6 @@ struct LaunchProgressView: View {
         if progress.outcome == .failed { return CDSColor.fault }
         if slow { return CDSColor.warning }
         if progress.isObservedRunning { return CDSColor.signal }
-        return CDSColor.clay
+        return CDSColor.marine
     }
 }

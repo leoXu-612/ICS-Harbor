@@ -40,7 +40,7 @@ struct TaskHint: View {
         HStack(alignment: .top, spacing: CDSSpacing.snug) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(CDSColor.clay)
+                .foregroundStyle(CDSColor.marine)
                 .frame(width: 16)
                 .padding(.top, 1)
                 .accessibilityHidden(true)
@@ -121,7 +121,7 @@ struct ApplicationSetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CDSSpacing.section) {
             VStack(alignment: .leading, spacing: CDSSpacing.snug) {
-                CDSIconTile(symbol: "app.badge", size: 56, tint: CDSColor.clay)
+                CDSIconTile(symbol: "app.badge", size: 56, tint: CDSColor.marine)
                 Text(title).cdsType(20, .semibold).padding(.top, 4)
                 Text(model.state.containers.contains(where: { $0.origin == .linked }) && next == .createEnvironment
                      ? "你已有的关联环境保持原样。新软件使用独立环境，避免影响现有游戏。"
@@ -166,9 +166,9 @@ struct ApplicationSetupView: View {
         HStack(alignment: .top, spacing: CDSSpacing.snug) {
             Text("\(number)")
                 .cdsType(11, .semibold, mono: true)
-                .foregroundStyle(CDSColor.clay)
+                .foregroundStyle(CDSColor.marine)
                 .frame(width: 22, height: 22)
-                .background(CDSColor.claySubtle, in: Circle())
+                .background(CDSColor.marineSubtle, in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).cdsType(12.5, .semibold)

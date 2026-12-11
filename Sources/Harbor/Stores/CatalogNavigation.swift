@@ -60,16 +60,14 @@ extension AppModel {
         sourceSettingsVisible = true
     }
 
-    func contentKind(for game: GameRecord) -> CatalogKind { state.kind(for: game.id, default: .game) }
-    func contentKind(for app: WindowsApplication) -> CatalogKind { state.kind(for: app.catalogKey, default: .application) }
-    func setContentKind(_ kind: CatalogKind, for game: GameRecord) { classify(kind, key: game.id, fallback: .game) }
-    func setContentKind(_ kind: CatalogKind, for app: WindowsApplication) { classify(kind, key: app.catalogKey, fallback: .application) }
-    private func classify(_ kind: CatalogKind, key: String, fallback: CatalogKind) {
-        editIndex { $0.classify(key, as: kind, default: fallback) }
+    func contentKind(for record: CatalogRecord) -> CatalogKind {
+        state.kind(for: record.id.catalogKey, default: record.defaultKind)
     }
-    func toggleFavorite(_ game: GameRecord) { toggleFavorite(key: game.id) }
-    func toggleFavorite(_ app: WindowsApplication) { toggleFavorite(key: app.catalogKey) }
-    private func toggleFavorite(key: String) {
+    func setContentKind(_ kind: CatalogKind, for record: CatalogRecord) {
+        editIndex { $0.classify(record.id.catalogKey, as: kind, default: record.defaultKind) }
+    }
+    func toggleFavorite(_ record: CatalogRecord) {
+        let key = record.id.catalogKey
         editIndex { candidate in
             if !candidate.favorites.insert(key).inserted { candidate.favorites.remove(key) }
         }

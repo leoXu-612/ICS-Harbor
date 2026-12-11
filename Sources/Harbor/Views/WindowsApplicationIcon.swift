@@ -10,7 +10,7 @@ struct WindowsApplicationIcon: View {
             if let image {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
             } else {
-                Image(systemName: "macwindow").resizable().scaledToFit().padding(5).foregroundStyle(Color.harbor)
+                Image(systemName: "macwindow").resizable().scaledToFit().padding(5).foregroundStyle(CDSColor.marine)
             }
         }
         .frame(width: 32, height: 32)

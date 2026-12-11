@@ -19,12 +19,6 @@ enum CDSColor {
     static let marineSubtle = dynamicAlpha(light: 0x4A61C0, lightAlpha: 0.12,
                                            dark: 0x91A6FF, darkAlpha: 0.17)
 
-    // Older scenes use the clay names for the app tint, labels, and selections.
-    static let clay = marine
-    static let clayHover = marineHover
-    static let clayPressed = marinePressed
-    static let claySubtle = marineSubtle
-
     static let textPrimary = dynamic(light: 0x192139, dark: 0xEFF2FF)
     static let textSecondary = dynamic(light: 0x414C65, dark: 0xC6CEE2)
     static let textMuted = dynamic(light: 0x525F78, dark: 0xAAB6CC)
@@ -105,10 +99,6 @@ enum CDSSpacing {
     static let page: CGFloat = 24
 }
 
-enum CDSElevation {
-    case none, sm, md, lg, popover
-}
-
 // MARK: - 物理弹簧（对应 CDS 四套生产预设）
 
 enum CDSMotion {
@@ -131,21 +121,12 @@ enum CDSMotion {
 
 // MARK: - SF typography
 
-enum CDSType {
-    // Keep the same SF hierarchy in either appearance, especially for small labels.
-    static func compensated(_ weight: Font.Weight, dark: Bool) -> Font.Weight { weight }
-}
-
 extension View {
     func cdsType(_ size: CGFloat,
                  _ weight: Font.Weight = .regular,
                  tracking: CGFloat? = nil,
                  mono: Bool = false) -> some View {
         modifier(CDSTypeModifier(size: size, weight: weight, tracking: tracking, mono: mono))
-    }
-
-    func cdsShadow(_ level: CDSElevation) -> some View {
-        modifier(CDSShadowModifier(level: level))
     }
 
     /// 发丝边：真 1 物理像素（视网膜屏 0.5pt）。
@@ -180,46 +161,6 @@ private struct CDSTypeModifier: ViewModifier {
     }
 }
 
-private struct CDSShadowModifier: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    let level: CDSElevation
-
-    func body(content: Content) -> some View {
-        content.shadow(color: shadowColor, radius: radius, x: 0, y: offset)
-    }
-
-    private var shadowColor: Color {
-        let dark = scheme == .dark
-        switch level {
-        case .none: return .clear
-        case .sm: return .black.opacity(dark ? 0.40 : 0.07)
-        case .md: return .black.opacity(dark ? 0.48 : 0.09)
-        case .lg: return .black.opacity(dark ? 0.55 : 0.11)
-        case .popover: return .black.opacity(dark ? 0.65 : 0.14)
-        }
-    }
-
-    private var radius: CGFloat {
-        switch level {
-        case .none: return 0
-        case .sm: return 3
-        case .md: return 10
-        case .lg: return 18
-        case .popover: return 26
-        }
-    }
-
-    private var offset: CGFloat {
-        switch level {
-        case .none: return 0
-        case .sm: return 1
-        case .md: return 3
-        case .lg: return 6
-        case .popover: return 10
-        }
-    }
-}
-
 private struct CDSHairlineModifier: ViewModifier {
     @Environment(\.displayScale) private var displayScale
     let radius: CGFloat
@@ -233,14 +174,4 @@ private struct CDSHairlineModifier: ViewModifier {
                 .allowsHitTesting(false)
         }
     }
-}
-
-// MARK: - 兼容层：把旧品牌名映射到 CDS（其余代码无需改动）
-
-extension Color {
-    static let harbor = CDSColor.marine
-    static let harborAction = CDSColor.marine
-    static let harborSignal = CDSColor.signal
-    static let harborWarning = CDSColor.warning
-    static let harborFault = CDSColor.fault
 }

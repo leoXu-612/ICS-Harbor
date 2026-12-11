@@ -49,8 +49,8 @@ final class IndexEditingTests: XCTestCase {
         try Data([0x4d, 0x5a]).write(to: exe)
         var app = WindowsApplication(containerID: container.id, name: "Tool", executablePath: exe.path, workingDirectory: target.path)
         XCTAssertTrue(model.saveApplication(app))
-        model.toggleFavorite(app)
-        model.setContentKind(.game, for: app)
+        model.toggleFavorite(.local(app))
+        model.setContentKind(.game, for: .local(app))
         app.name = "Renamed"
         XCTAssertTrue(model.saveApplication(app))
         let reloaded = try store.load()
@@ -81,8 +81,8 @@ final class IndexEditingTests: XCTestCase {
         withObservationTracking { _ = model.state } onChange: {
             XCTFail("A failed write published index state")
         }
-        model.toggleFavorite(game)
-        model.setContentKind(.application, for: game)
+        model.toggleFavorite(.steam(game))
+        model.setContentKind(.application, for: .steam(game))
         model.restorePreset(for: game)
         XCTAssertFalse(model.saveApplication(app))
         model.createContainer(name: "New")
@@ -113,7 +113,8 @@ final class IndexEditingTests: XCTestCase {
         let model = AppModel(store: store)
 
         XCTAssertFalse(model.editIndex { _ in XCTFail("Editing should be disabled after a load failure") })
-        model.toggleFavorite(WindowsApplication(containerID: container.id, name: "Tool", executablePath: "/Tool.exe", workingDirectory: "/"))
+        let app = WindowsApplication(containerID: container.id, name: "Tool", executablePath: "/Tool.exe", workingDirectory: "/")
+        model.toggleFavorite(.local(app))
         XCTAssertTrue(model.state.favorites.isEmpty)
         XCTAssertEqual(try Data(contentsOf: store.stateURL), original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.backupURL.path))

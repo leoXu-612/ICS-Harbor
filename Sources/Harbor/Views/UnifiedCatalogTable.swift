@@ -71,7 +71,7 @@ struct UnifiedCatalogTable: View {
                 nameColumn(compact: false)
                 actionColumn
                 TableColumn("来源", value: \.sourceTitle) { entry in
-                    Label(entry.sourceTitle, systemImage: entry.record.source.symbol)
+                    Label(entry.sourceTitle, systemImage: entry.source.symbol)
                         .labelStyle(.titleAndIcon).lineLimit(1)
                 }
                 .width(max(88, width * 0.13))
@@ -121,17 +121,11 @@ struct CatalogItemControls: View {
     var body: some View {
         Button(entry.favorite ? "取消收藏" : "加入收藏",
                systemImage: entry.favorite ? "star.slash" : "star") {
-            switch entry.record {
-            case .steam(let game): model.toggleFavorite(game)
-            case .local(let app): model.toggleFavorite(app)
-            }
+            model.toggleFavorite(entry.record)
         }
         Menu("划分为") {
             Picker("类型", selection: Binding(get: { entry.kind }, set: { kind in
-                switch entry.record {
-                case .steam(let game): model.setContentKind(kind, for: game)
-                case .local(let app): model.setContentKind(kind, for: app)
-                }
+                model.setContentKind(kind, for: entry.record)
             })) {
                 Text(CatalogKind.game.title).tag(CatalogKind.game)
                 Text(CatalogKind.application.title).tag(CatalogKind.application)
@@ -148,7 +142,7 @@ struct CatalogStatusLabel: View {
     private var color: Color {
         switch status {
         case .installed, .running: CDSColor.signal
-        case .starting, .closing: CDSColor.clay
+        case .starting, .closing: CDSColor.marine
         case .conflict, .failed: CDSColor.fault
         case .incomplete, .unreadable, .noEnvironment, .uncertain: CDSColor.warning
         case .offline, .missing, .unverified: CDSColor.textMuted

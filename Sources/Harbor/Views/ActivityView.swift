@@ -82,7 +82,7 @@ struct ActivityView: View {
                         if let progress = model.taskProgress {
                             CDSProgressBar(fraction: progress)
                         } else {
-                            ProgressView().controlSize(.small).tint(CDSColor.clay)
+                            ProgressView().controlSize(.small).tint(CDSColor.marine)
                         }
                         Text(model.activeStage)
                             .cdsType(10.5)
@@ -128,7 +128,7 @@ struct ActivityView: View {
 
     private func color(_ state: TaskState) -> Color {
         switch state {
-        case .running, .requested: CDSColor.clay
+        case .running, .requested: CDSColor.marine
         case .succeeded: CDSColor.signal
         case .failed: CDSColor.warning
         }

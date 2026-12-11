@@ -18,7 +18,7 @@ struct PresetsView: View {
                                      symbol: "lock.shield", tint: CDSColor.signal,
                                      body: "使用环境最初备份的参数。存档、键位和插件不参与修改。")
                         presetColumn("DXMT 细项", subtitle: "先核对本地能力",
-                                     symbol: "sparkles.tv", tint: CDSColor.clay,
+                                     symbol: "sparkles.tv", tint: CDSColor.marine,
                                      body: "限帧、强制 SDR 和独占全屏切换。只开放本地组件支持的参数。")
                         presetColumn("DXVK 对照", subtitle: "已授权环境 · 对照配置",
                                      symbol: "square.3.layers.3d", tint: CDSColor.info,

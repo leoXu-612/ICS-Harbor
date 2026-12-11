@@ -89,7 +89,7 @@ struct UnifiedCatalogView: View {
     private func inspector(_ entry: UnifiedCatalogEntry) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Label(entry.sourceTitle, systemImage: entry.record.source.symbol)
+                Label(entry.sourceTitle, systemImage: entry.source.symbol)
                 Text("·")
                 Text(entry.kindTitle)
                 Spacer(minLength: 4)

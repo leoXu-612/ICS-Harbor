@@ -1,43 +1,7 @@
 import Foundation
 import HarborCore
 
-/// The launch record is independent of the user-assigned display kind.
-enum CatalogRecord {
-    case steam(GameRecord)
-    case local(WindowsApplication)
-
-    enum ID: Hashable {
-        case steam(String), local(UUID)
-    }
-
-    var id: ID {
-        switch self {
-        case .steam(let game): .steam(game.id)
-        case .local(let app): .local(app.id)
-        }
-    }
-
-    var source: CatalogSource {
-        switch self {
-        case .steam: .steam
-        case .local: .local
-        }
-    }
-
-    var containerID: UUID {
-        switch self {
-        case .steam(let game): game.containerID
-        case .local(let app): app.containerID
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .steam(let game): game.name
-        case .local(let app): app.name
-        }
-    }
-
+private extension CatalogRecord {
     @MainActor func latestProgress(in model: AppModel) -> LaunchProgress? {
         switch self {
         case .steam(let game): model.progress(for: game)
@@ -106,7 +70,13 @@ struct UnifiedCatalogEntry: Identifiable {
 
     var id: CatalogRecord.ID { record.id }
     var name: String { record.name }
-    var sourceTitle: String { record.source.title }
+    var source: CatalogSource {
+        switch record {
+        case .steam: .steam
+        case .local: .local
+        }
+    }
+    var sourceTitle: String { source.title }
     var kindTitle: String { kind.title }
     var statusTitle: String { status.rawValue }
 
@@ -122,19 +92,18 @@ struct UnifiedCatalogEntry: Identifiable {
 
     @MainActor init(record: CatalogRecord, model: AppModel, unreadablePaths: Set<String>) {
         self.record = record
+        kind = model.contentKind(for: record)
+        let key = record.id.catalogKey
+        favorite = model.state.favorites.contains(key)
         let container = model.container(record.containerID)
         environment = container?.name ?? "环境不可用"
         let conflict: Bool
         let unreadable: Bool
         switch record {
-        case .steam(let game):
-            kind = model.contentKind(for: game)
-            favorite = model.state.favorites.contains(game.id)
+        case .steam:
             conflict = container.map(model.hasLibraryConflict) ?? false
             unreadable = false
         case .local(let app):
-            kind = model.contentKind(for: app)
-            favorite = model.state.favorites.contains(app.catalogKey)
             conflict = false
             unreadable = unreadablePaths.contains(app.executablePath)
         }
@@ -146,7 +115,7 @@ struct UnifiedCatalogEntry: Identifiable {
         } else {
             action = current
         }
-        let live = model.liveCatalogProcesses[record.actionKey]
+        let live = model.liveCatalogProcesses[key]
         closeTarget = live?.count == 1 ? live?.first : nil
         let ambiguous = model.catalogSnapshotReady && live.map { $0.count != 1 } == true
         status = .resolve(record, action: action, ambiguous: ambiguous,
@@ -161,7 +130,7 @@ struct UnifiedCatalogEntry: Identifiable {
         case (.launch, .launch):
             model.performQuickAction(record)
         case (.close, .close):
-            guard let closeTarget, let current = model.liveCatalogProcesses[record.actionKey]?.first,
+            guard let closeTarget, let current = model.liveCatalogProcesses[record.id.catalogKey]?.first,
                   closeTarget.hostPID == current.hostPID, closeTarget.startedAt == current.startedAt else { return }
             model.performQuickAction(record)
         default: break
@@ -169,7 +138,7 @@ struct UnifiedCatalogEntry: Identifiable {
     }
 
     @MainActor func focusableProgress(in model: AppModel) -> UUID? {
-        guard model.catalogSnapshotReady, let live = model.liveCatalogProcesses[record.actionKey],
+        guard model.catalogSnapshotReady, let live = model.liveCatalogProcesses[record.id.catalogKey],
               live.count == 1, let progress = record.latestProgress(in: model),
               progress.targetPID == live[0].hostPID else { return nil }
         return progress.id

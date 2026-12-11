@@ -140,7 +140,9 @@ extension AppModel {
     }
     func focusLaunch(_ id: UUID, preferSteam: Bool = false) {
         guard let progress = launchProgress[id], let container = container(progress.containerID) else { return }
-        if let pid = preferSteam ? progress.steamPID : (progress.targetPID ?? progress.steamPID), LaunchProbe.owns(pid, container: container), let app = NSRunningApplication(processIdentifier: pid) {
+        if let pid = preferSteam ? progress.steamPID : (progress.targetPID ?? progress.steamPID),
+           LaunchProbe.canActivate(pid, container: container, containers: state.containers),
+           let app = NSRunningApplication(processIdentifier: pid) {
             _ = app.activate(options: [.activateAllWindows])
         } else { notice = "还没有观察到对应窗口。请查看启动阶段或 Steam 的提示。" }
     }

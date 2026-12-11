@@ -102,12 +102,13 @@ Harbor 的记录、托管运行时和缓存位于 `~/Library/Application Support
 
 ## 本地构建
 
-需要 Xcode / Swift 工具链。本仓库不使用额外的 Swift 第三方依赖。
+构建需要 macOS Swift 工具链，运行标准 XCTest 套件需要完整 Xcode。生产 target 没有第三方 Swift 包依赖。
 
 更新已有 Harbor 应用包前，先保存游戏并结束正在运行的 Sikarugir Wine 环境。开发预览使用 ad-hoc 签名，Wine 后台可能保留旧启动器的 macOS 权限归属；后台活着时替换/删除启动器，会导致外置盘出现“Access denied”。构建脚本现在会在发现活跃 Wine 后台时拒绝更新，而不是强杀游戏或继续替换应用。遇到该问题应正常退出 Steam、结束对应 Wine 环境后，从当前安装的 Harbor 重新打开，不需要重新下载游戏或授予完整磁盘访问权限。
 
 ```sh
 cd ICS-Harbor
+./script/check_architecture.sh
 swift test
 ./script/build_and_run.sh --verify
 ```

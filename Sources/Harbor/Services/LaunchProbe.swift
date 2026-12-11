@@ -16,9 +16,26 @@ enum LaunchProbe {
         let root = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
         return NativeProcessEvidence.resolvedExecutablePath(pid)?.hasPrefix(root) == true
     }
+    private static func resolvedEnginePath(_ container: ContainerRecord) -> String {
+        URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func uniqueEngineOwner(at engine: String, in containers: [ContainerRecord]) -> ContainerRecord? {
+        let matches = containers.filter { resolvedEnginePath($0) == engine }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static func canActivate(_ pid: Int32, container: ContainerRecord, containers: [ContainerRecord],
+                            resolvedExecutablePath: (Int32) -> String? = NativeProcessEvidence.resolvedExecutablePath) -> Bool {
+        let engine = resolvedEnginePath(container)
+        guard let owner = uniqueEngineOwner(at: engine, in: containers),
+              owner.id == container.id, owner.wrapperPath == container.wrapperPath else { return false }
+        return resolvedExecutablePath(pid)?.hasPrefix(engine + "/") == true
+    }
+
     static func steamClients(in c: ContainerRecord, containers: [ContainerRecord]) throws -> [Int32] {
-        let engine = URL(fileURLWithPath: c.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL
-        guard containers.filter({ URL(fileURLWithPath: $0.layout.wineRoot).resolvingSymlinksInPath().standardizedFileURL.path == engine.path }).count == 1 else {
+        let engine = resolvedEnginePath(c)
+        guard uniqueEngineOwner(at: engine, in: containers) != nil else {
             throw HarborError.unavailable("多个环境共用同一引擎路径，无法确定 Steam 会话归属。")
         }
         return try ProcessProbe.strictEntries().filter {

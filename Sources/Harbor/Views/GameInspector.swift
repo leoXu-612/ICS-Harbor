@@ -37,10 +37,10 @@ struct GameInspector: View {
                                 .foregroundStyle(CDSColor.textSecondary)
                         }
                         Spacer(minLength: 4)
-                        Button { model.toggleFavorite(game) } label: {
+                        Button { model.toggleFavorite(.steam(game)) } label: {
                             Image(systemName: entry.favorite ? "star.fill" : "star")
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(entry.favorite ? CDSColor.clay : CDSColor.textMuted)
+                                .foregroundStyle(entry.favorite ? CDSColor.marine : CDSColor.textMuted)
                         }
                         .buttonStyle(.plain)
                         .help("切换收藏")

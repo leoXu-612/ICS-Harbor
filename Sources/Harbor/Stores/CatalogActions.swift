@@ -15,22 +15,16 @@ enum CatalogQuickAction: Equatable {
     var enabled: Bool { self == .launch || self == .close }
 }
 
-extension CatalogRecord {
-    var actionKey: String {
-        switch self { case .local(let app): app.catalogKey; case .steam(let game): game.id }
-    }
-}
-
 extension AppModel {
     func quickAction(for record: CatalogRecord) -> CatalogQuickAction {
-        if let request = catalogRequests[record.actionKey] { return request }
+        if let request = catalogRequests[record.id.catalogKey] { return request }
         return availableAction(record)
     }
 
     private func availableAction(_ record: CatalogRecord) -> CatalogQuickAction {
         guard let container = container(record.containerID) else { return .unavailable("运行环境不存在") }
         guard catalogSnapshotReady else { return .unavailable("正在确认运行状态，请稍后刷新") }
-        if let running = liveCatalogProcesses[record.actionKey] {
+        if let running = liveCatalogProcesses[record.id.catalogKey] {
             guard running.count == 1 else { return .unavailable("无法唯一确认目标，请从程序窗口退出") }
             return .close
         }
@@ -86,7 +80,7 @@ extension AppModel {
     }
 
     func performQuickAction(_ record: CatalogRecord) {
-        let intent = quickAction(for: record), key = record.actionKey
+        let intent = quickAction(for: record), key = record.id.catalogKey
         guard intent.enabled, let container = container(record.containerID) else { return }
         let original = liveCatalogProcesses[key]?.first
         catalogRequests[key] = intent == .launch ? .starting : .closing
