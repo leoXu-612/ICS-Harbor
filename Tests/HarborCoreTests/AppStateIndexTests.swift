@@ -13,8 +13,37 @@ final class AppStateIndexTests: XCTestCase {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         XCTAssertNil(fields["applications"])
         XCTAssertNil(fields["contentKinds"])
+        XCTAssertNil(fields["lastLaunchedAt"])
+        XCTAssertNil(state.lastLaunchedAt)
         XCTAssertTrue(state.containers.isEmpty)
         XCTAssertEqual(state.schema, 1)
+    }
+
+    func testRecentLaunchesRoundTripWithContainerAndLocalKeys() throws {
+        let first = UUID(), second = UUID(), local = UUID()
+        let steamA = LaunchProgress(containerID: first, appID: "123", title: "Game")
+        let steamB = LaunchProgress(containerID: second, appID: "123", title: "Game")
+        var app = LaunchProgress(containerID: first, appID: nil, title: "Tool")
+        app.applicationID = local
+        XCTAssertNil(LaunchProgress(containerID: first, appID: nil, title: "Steam").catalogID)
+        let dates = [
+            try XCTUnwrap(steamA.catalogID?.catalogKey): Date(timeIntervalSince1970: 1),
+            try XCTUnwrap(steamB.catalogID?.catalogKey): Date(timeIntervalSince1970: 2),
+            try XCTUnwrap(app.catalogID?.catalogKey): Date(timeIntervalSince1970: 3)
+        ]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StateStore(root: root)
+        var state = AppState()
+        state.lastLaunchedAt = dates
+        try store.save(state)
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.schema, 1)
+        XCTAssertEqual(loaded.lastLaunchedAt, [
+            first.uuidString + ":123": Date(timeIntervalSince1970: 1),
+            second.uuidString + ":123": Date(timeIntervalSince1970: 2),
+            "local:" + local.uuidString: Date(timeIntervalSince1970: 3)
+        ])
     }
 
     func testRemovalKeepsOtherContainerAndLaunchHistory() throws {
@@ -40,6 +69,7 @@ final class AppStateIndexTests: XCTestCase {
         state.contentKinds = [firstGame: .application, secondGame: .application, firstApp.catalogKey: .game, secondApp.catalogKey: .game]
         state.bindings = [firstBinding, secondBinding]
         state.activity = [history]
+        state.lastLaunchedAt = Dictionary(uniqueKeysWithValues: state.favorites.map { ($0, Date(timeIntervalSince1970: 1)) })
 
         state.removeContainer(first.id)
         XCTAssertEqual(state.containers, [second])
@@ -47,12 +77,14 @@ final class AppStateIndexTests: XCTestCase {
         XCTAssertEqual(state.presets, [secondGame: .init(renderer: .dxvk)])
         XCTAssertEqual(state.previousPresets, [secondGame: .init()])
         XCTAssertEqual(state.favorites, [secondGame, secondApp.catalogKey])
+        XCTAssertEqual(Set(state.lastLaunchedAt!.keys), state.favorites)
         XCTAssertEqual(state.contentKinds, [secondGame: .application, secondApp.catalogKey: .game])
         XCTAssertEqual(state.bindings, [secondBinding])
 
         state.removeApplication(secondApp)
         XCTAssertEqual(state.applications, [])
         XCTAssertEqual(state.favorites, [secondGame])
+        XCTAssertEqual(Set(state.lastLaunchedAt!.keys), state.favorites)
         XCTAssertEqual(state.contentKinds, [secondGame: .application])
         XCTAssertEqual(state.bindings, [secondBinding])
 

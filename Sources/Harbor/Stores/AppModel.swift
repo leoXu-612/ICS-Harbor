@@ -455,7 +455,15 @@ import Observation
                 }
                 activeTaskID = nil; activeProcess = nil; activeStage = ""
                 if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == id }) { state.activity[index].detail = success } }
-                save(); Task { await self.syncObservations() }
+                if let entry = launchProgress[id]?.catalogID {
+                    editIndex { state in
+                        if state.lastLaunchedAt == nil { state.lastLaunchedAt = [:] }
+                        state.lastLaunchedAt?[entry.catalogKey] = Date()
+                    }
+                } else {
+                    save()
+                }
+                Task { await self.syncObservations() }
             }
         }
         catch {

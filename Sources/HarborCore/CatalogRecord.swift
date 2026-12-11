@@ -46,3 +46,11 @@ package enum CatalogRecord {
         }
     }
 }
+
+extension LaunchProgress {
+    package var catalogID: CatalogRecord.ID? {
+        if let applicationID { return .local(applicationID) }
+        if let appID { return .steam(containerID.uuidString + ":" + appID) }
+        return nil
+    }
+}

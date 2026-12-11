@@ -128,6 +128,7 @@ public struct AppState: Codable, Sendable {
     // Optional so states written before standalone applications remain readable.
     public var contentKinds: [String: CatalogKind]?
     public var applications: [WindowsApplication]?
+    public var lastLaunchedAt: [String: Date]?
     public init() {}
 
     package mutating func prependActivity(_ record: ActivityRecord) {

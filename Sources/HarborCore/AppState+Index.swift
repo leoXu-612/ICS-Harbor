@@ -19,6 +19,7 @@ extension AppState {
     }
 
     private mutating func removeCatalogMetadata(where matches: (String) -> Bool) {
+        lastLaunchedAt = lastLaunchedAt?.filter { !matches($0.key) }
         favorites = favorites.filter { !matches($0) }
         contentKinds = contentKinds?.filter { !matches($0.key) }
     }
