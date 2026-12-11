@@ -15,9 +15,19 @@ enum NativeWindowEvidence {
     }
 
     static func ownerPIDs(in scope: Scope) -> Set<Int32> {
+        ownerPIDs(in: scope, rows: windowRows(in: scope) ?? [])
+    }
+
+    static func windowRows(in scope: Scope) -> [[String: Any]]? {
         // Window metadata only. No screen capture or Accessibility access.
-        let rows = CGWindowListCopyWindowInfo(scope.options, kCGNullWindowID) as? [[String: Any]] ?? []
-        return ownerPIDs(in: scope, rows: rows)
+        CGWindowListCopyWindowInfo(scope.options, kCGNullWindowID) as? [[String: Any]]
+    }
+
+    static func ownerPIDsByScope(rows: [[String: Any]]) -> (largeOnScreen: Set<Int32>, all: Set<Int32>) {
+        // The all-window list also contains minimized and off-Space windows.
+        // Only rows explicitly marked on-screen belong to the Launch scope.
+        let onScreen = rows.filter { $0[kCGWindowIsOnscreen as String] as? Bool == true }
+        return (ownerPIDs(in: .largeOnScreen, rows: onScreen), ownerPIDs(in: .all, rows: rows))
     }
 
     static func ownerPIDs(in scope: Scope, rows: [[String: Any]]) -> Set<Int32> {

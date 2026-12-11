@@ -12,6 +12,8 @@ struct LaunchProbeTarget: Sendable {
 }
 
 enum LaunchProbe {
+    private static let steamSignals = SteamObservationCache()
+
     static func owns(_ pid: Int32, container: ContainerRecord) -> Bool {
         let root = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
         return NativeProcessEvidence.resolvedExecutablePath(pid)?.hasPrefix(root) == true
@@ -52,6 +54,15 @@ enum LaunchProbe {
     static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
         let entries = ProcessProbe.entries()
         let windows = NativeWindowEvidence.ownerPIDs(in: .largeOnScreen)
+        return sample(targets, entries: entries, windows: windows)
+    }
+
+    static func sample(_ targets: [UUID: LaunchProbeTarget], snapshot: NativeObservationSnapshot) -> [UUID: LaunchEvidence] {
+        sample(targets, entries: snapshot.entries, windows: snapshot.largeOnScreenWindowPIDs)
+    }
+
+    private static func sample(_ targets: [UUID: LaunchProbeTarget], entries: [ProcessEntry],
+                               windows: Set<Int32>) -> [UUID: LaunchEvidence] {
         var paths: [Int32: String] = [:]
         for entry in entries where entry.command.lowercased().contains(".exe") {
             if let path = NativeProcessEvidence.resolvedExecutablePath(entry.pid) { paths[entry.pid] = path }
@@ -72,7 +83,7 @@ enum LaunchProbe {
             // The updater and service-error dialogs belong to steam.exe too.
             // Count the modern Steam client window, not those bootstrap windows.
             evidence.steamWindowPID = steamFamily.first { $0.command.lowercased().hasSuffix("\\steamwebhelper.exe") && windows.contains($0.pid) }?.pid
-            evidence.visibleWindowPIDs = windows
+            evidence.visibleWindowPIDs = windows.intersection(scoped.map(\.pid))
             if let executable = target.executable {
                 let normalized = executable.replacingOccurrences(of: "/", with: "\\").lowercased()
                 let candidates = scoped.filter { $0.command.replacingOccurrences(of: "/", with: "\\").lowercased() == normalized }
@@ -90,15 +101,14 @@ enum LaunchProbe {
             }
             if let steam {
                 let start = processStartedAt(steam.pid) ?? NSRunningApplication(processIdentifier: steam.pid)?.launchDate ?? target.since
-                evidence.connection = SteamSignals.connection(in: tail(container.steamRoot + "/logs/connection_log.txt"), since: start.addingTimeInterval(-2))
+                evidence.connection = steamSignals.connection(at: container.steamRoot + "/logs/connection_log.txt",
+                                                              since: start.addingTimeInterval(-2))
             }
             if let game = target.game {
-                evidence.diskError = SteamSignals.hasDiskFailure(in: tail(container.steamRoot + "/logs/content_log.txt"), appID: game.appID, since: target.since)
+                evidence.diskError = steamSignals.hasDiskFailure(at: container.steamRoot + "/logs/content_log.txt",
+                                                                appID: game.appID, since: target.since)
                 if let library = SteamScanner.resolve(windowsPath: game.libraryWindowsPath, prefix: container.prefix) {
-                    let manifest = URL(fileURLWithPath: library + "/steamapps/appmanifest_\(game.appID).acf")
-                    if let text = try? String(contentsOf: manifest, encoding: .utf8), let attributes = try? manifest.resourceValues(forKeys: [.contentModificationDateKey]) {
-                        evidence.transfer = SteamSignals.transfer(in: text, recordedAt: attributes.contentModificationDate ?? target.since)
-                    }
+                    evidence.transfer = steamSignals.transfer(at: library + "/steamapps/appmanifest_\(game.appID).acf")
                 }
             }
             results[id] = evidence
@@ -111,15 +121,5 @@ enum LaunchProbe {
         // so opening Harbor later still finds this Steam session's login event.
         guard let start = NativeProcessEvidence.startTime(pid) else { return nil }
         return Date(timeIntervalSince1970: Double(start.seconds))
-    }
-    private static func tail(_ path: String) -> String {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return "" }
-        defer { try? handle.close() }
-        do {
-            let size = try handle.seekToEnd()
-            try handle.seek(toOffset: size > 128 * 1024 ? size - 128 * 1024 : 0)
-            let data = try handle.read(upToCount: 128 * 1024) ?? Data()
-            return String(decoding: data, as: UTF8.self)
-        } catch { return "" }
     }
 }

@@ -30,8 +30,19 @@ enum SteamExitProbe {
 
     static func clients(in targets: [ContainerRecord], containers: [ContainerRecord],
                         sampledAt: Date) -> [UUID: SteamClientObservation] {
-        let unknown = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, SteamClientObservation.inconclusive) })
-        guard let entries = try? ProcessProbe.strictEntries() else { return unknown }
+        guard let entries = try? ProcessProbe.strictEntries() else {
+            return Dictionary(uniqueKeysWithValues: targets.map { ($0.id, .inconclusive) })
+        }
+        return clients(in: targets, containers: containers, entries: entries, sampledAt: sampledAt)
+    }
+
+    static func clients(in targets: [ContainerRecord], containers: [ContainerRecord],
+                        snapshot: NativeObservationSnapshot) -> [UUID: SteamClientObservation] {
+        clients(in: targets, containers: containers, entries: snapshot.entries, sampledAt: snapshot.sampledAt)
+    }
+
+    private static func clients(in targets: [ContainerRecord], containers: [ContainerRecord],
+                                entries: [ProcessEntry], sampledAt: Date) -> [UUID: SteamClientObservation] {
         let scopes = containers.map(Scope.init)
         let matches = entries.filter {
             let name = normalized($0.command)
@@ -71,7 +82,7 @@ enum SteamExitProbe {
     }
 
     static func clientCommand(in container: ContainerRecord, client: SteamProcessIdentity, action: SteamClientCommand.Action,
-                              expectedExecutable: String? = nil) throws
+                              expectedExecutable: String? = nil, requestID: UUID = UUID()) throws
         -> (executable: String, arguments: [String]) {
         let scope = Scope(container)
         let steamPath = canonical(container.steamExecutable)
@@ -85,7 +96,7 @@ enum SteamExitProbe {
               clientExecutable(client) == original.path else {
             throw HarborError.unavailable("无法确认原 Steam 客户端和正在运行的 Wine 环境，请稍后重试。")
         }
-        return try SteamClientCommand.command(action, in: container)
+        return try SteamClientCommand.command(action, in: container, requestID: requestID)
     }
 
     private static func hasWineServerSocket(in prefix: String) -> Bool {

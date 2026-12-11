@@ -14,7 +14,19 @@ enum CatalogProcessProbe {
         let entries = try ProcessProbe.strictEntries()
         // Include minimized/off-Space windows. Window metadata only annotates candidates.
         let windows = NativeWindowEvidence.ownerPIDs(in: .all)
-        return matcher.match(entries, windowPIDs: windows) { pid in
+        return match(matcher, entries: entries, windows: windows, began: began)
+    }
+
+    static func snapshot(games: [GameRecord], applications: [WindowsApplication],
+                         containers: [ContainerRecord], snapshot: NativeObservationSnapshot) -> [String: [CatalogLiveProcess]] {
+        guard !games.isEmpty || !applications.isEmpty else { return [:] }
+        let matcher = CatalogProcessMatcher(games: games, applications: applications, containers: containers)
+        return match(matcher, entries: snapshot.entries, windows: snapshot.allWindowPIDs, began: snapshot.sampledAt)
+    }
+
+    private static func match(_ matcher: CatalogProcessMatcher, entries: [ProcessEntry],
+                              windows: Set<Int32>, began: Date) -> [String: [CatalogLiveProcess]] {
+        matcher.match(entries, windowPIDs: windows) { pid in
             guard let path = NativeProcessEvidence.executablePath(pid),
                   let birth = NativeProcessEvidence.startTime(pid),
                   birth.seconds > 0, birth.microseconds < 1_000_000 else { return nil }
