@@ -3,16 +3,16 @@ import HarborCore
 
 extension AppModel {
     func refresh(silent: Bool = false) async {
+        if !silent, !isRefreshing { isRefreshing = true }
         if let ongoing = polling.directoryRefresh {
             polling.refreshAgain = true
             await ongoing.value
             return
         }
-        if !silent { isRefreshing = true }
         let task = Task {
             repeat {
                 polling.refreshAgain = false
-                await scanDirectory(silent: silent)
+                await scanDirectory(silent: !isRefreshing)
             } while polling.refreshAgain
             polling.directoryRefresh = nil
             if isRefreshing { isRefreshing = false }
