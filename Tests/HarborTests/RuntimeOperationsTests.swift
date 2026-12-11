@@ -81,6 +81,14 @@ final class RuntimeOperationsTests: XCTestCase {
         try FileManager.default.createSymbolicLink(atPath: raw.path, withDestinationPath: "/dev/fixture")
         let executable = engine.appendingPathComponent("wine64")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        // macOS can terminate a copied platform binary after its first PID sample.
+        // Sign the disposable copy locally so its lifetime spans every preflight.
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", executable.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
         let startedAfter = Date()
         let child = Process()
         child.executableURL = executable
@@ -111,6 +119,7 @@ final class RuntimeOperationsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "/missing-fixture")
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: raw.path), "/dev/fixture")
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: devices.path)), Set(["p:", "p::"]))
+        XCTAssertTrue(child.isRunning)
     }
 
     func testForceManagedRuntimeRejectsMissingOwnership() throws {
