@@ -100,14 +100,12 @@ struct ContentView: View {
 
     @ViewBuilder private var steamSidebarRow: some View {
         let environments = model.installedSteamEnvironments
-        if let container = environments.first, environments.count == 1 {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) {
-                    sidebarRow(.source(.steam))
-                    SteamPowerToggle(model: model, container: container, compact: true)
-                        .padding(.trailing, 3)
-                }
-                steamSidebarRowWithControls(environments)
+        if let container = environments.first, environments.count == 1,
+           model.steamLibraryPrewarm.phase(in: container) != .ready {
+            HStack(spacing: 3) {
+                sidebarRow(.source(.steam))
+                SteamPowerToggle(model: model, container: container, compact: true)
+                    .padding(.trailing, 3)
             }
         } else if environments.isEmpty {
             sidebarRow(.source(.steam))
