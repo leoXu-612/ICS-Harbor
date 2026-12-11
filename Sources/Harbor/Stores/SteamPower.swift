@@ -60,7 +60,7 @@ extension AppModel {
                     }
                     return
                 }
-                guard let requestID = try dispatchSteamStart(in: c, owner: owner) else { return }
+                guard let requestID = await dispatchSteamStart(in: c, owner: owner) else { return }
                 sent = requestID
                 let sentAt = Date()
                 let deadline = ContinuousClock.now + .seconds(60)
@@ -126,14 +126,26 @@ extension AppModel {
         Task { await syncObservations() }
     }
 
-    private func dispatchSteamStart(in c: ContainerRecord, owner: TaskOwner) throws -> UUID? {
-        let request = ActivityRecord(title: "启动 Steam · " + c.name,
-                                     detail: "等待客户端响应", state: .requested)
-        let command = try SteamClientCommand.command(.open, in: c, requestID: request.id, requests: self.paths.requests)
+    private func dispatchSteamStart(in c: ContainerRecord, owner: TaskOwner) async -> UUID? {
+        var record = ActivityRecord(title: "启动 Steam · " + c.name,
+                                    detail: "等待客户端响应", state: .requested)
+        record.id = owner.id
+        let request = record
         state.prependActivity(request)
-        guard run(title: request.title, containerID: c.id, owner: owner, executable: command.executable,
-                  arguments: command.arguments, success: request.detail, requested: true, activityID: request.id) else { return nil }
-        return request.id
+        let requests = paths.requests
+        do {
+            let command = try await Task.detached(priority: .userInitiated) {
+                try SteamClientCommand.command(.open, in: c, requestID: request.id, requests: requests)
+            }.value
+            guard await run(title: request.title, containerID: c.id, owner: owner, executable: command.executable,
+                            arguments: command.arguments, success: request.detail, requested: true, activityID: request.id,
+                            authorized: { self.container(c.id) == c && self.steamPowerRequests[c.id] == true }) else { return nil }
+            return request.id
+        } catch {
+            finishSteamRequest(request.id, succeeded: false, message: error.localizedDescription)
+            errorMessage = error.localizedDescription
+            return nil
+        }
     }
 
     func showRunningSteam(_ c: ContainerRecord) {
@@ -160,8 +172,9 @@ extension AppModel {
                     return try SteamExitProbe.clientCommand(in: c, client: client, action: .showLibrary, requestID: fileID, requests: self.paths.requests)
                 }.value
                 guard state.containers == containers, taskRegistry.owns(owner) else { return }
-                run(title: "显示 Steam · " + c.name, containerID: c.id, owner: owner, executable: command.executable, arguments: command.arguments,
-                    success: "已请求显示 Steam 游戏库。", requested: true)
+                await run(title: "显示 Steam · " + c.name, containerID: c.id, owner: owner, executable: command.executable,
+                          arguments: command.arguments, success: "已请求显示 Steam 游戏库。", requested: true,
+                          authorized: { self.state.containers == containers && self.revealingSteam.contains(c.id) })
             } catch { errorMessage = error.localizedDescription }
         }
     }

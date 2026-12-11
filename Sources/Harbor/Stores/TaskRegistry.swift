@@ -24,11 +24,11 @@ final class TaskRegistry {
         var operationActive = true
         var presentation: Presentation
         var activityID: UUID?
-        var child: Process?
+        var spawn: SpawnPermit?
         var requestName: String?
         var childLocksScope = false
 
-        var locksScope: Bool { operationActive || (child != nil && childLocksScope) }
+        var locksScope: Bool { operationActive || (spawn.map { !$0.hasCommitted || childLocksScope } ?? false) }
     }
 
     private var entries: [Entry] = []
@@ -61,39 +61,60 @@ final class TaskRegistry {
 
     func release(_ owner: TaskOwner) {
         guard let index = entries.firstIndex(where: { $0.owner == owner }) else { return }
-        if entries[index].child == nil {
-            entries.remove(at: index)
-        } else {
+        if let spawn = entries[index].spawn {
+            spawn.revoke()
             entries[index].operationActive = false
+        } else {
+            entries.remove(at: index)
         }
     }
 
     func canSpawn(for owner: TaskOwner, activityID: UUID?) -> Bool {
-        entries.contains { $0.owner == owner && $0.operationActive && $0.child == nil }
+        entries.contains { $0.owner == owner && $0.operationActive && $0.spawn == nil }
             && (activityID == nil || !entries.contains { $0.activityID == activityID })
     }
 
-    func attach(_ child: Process, activityID: UUID, title: String, locksScope: Bool, to owner: TaskOwner) -> Bool {
-        guard let index = entries.firstIndex(where: { $0.owner == owner && $0.operationActive && $0.child == nil }),
-              !entries.contains(where: { $0.activityID == activityID }) else { return false }
+    func reserveSpawn(activityID: UUID, title: String, requestName: String?, locksScope: Bool,
+                      for owner: TaskOwner) -> SpawnPermit? {
+        guard let index = entries.firstIndex(where: { $0.owner == owner && $0.operationActive && $0.spawn == nil }),
+              !entries.contains(where: { $0.activityID == activityID }) else { return nil }
+        let permit = SpawnPermit()
         entries[index].activityID = activityID
-        entries[index].child = child
+        entries[index].spawn = permit
         entries[index].childLocksScope = locksScope
-        entries[index].requestName = child.arguments?.last.map { URL(fileURLWithPath: $0).lastPathComponent }
+        entries[index].requestName = requestName
         entries[index].presentation = Presentation(stage: title)
-        return true
+        return permit
     }
 
-    func detach(_ child: Process, activityID: UUID, from owner: TaskOwner) -> Bool {
+    func finishSpawn(_ permit: SpawnPermit, activityID: UUID, owner: TaskOwner) -> Bool {
         guard let index = entries.firstIndex(where: {
-            $0.owner == owner && $0.activityID == activityID && $0.child === child
+            $0.owner == owner && $0.activityID == activityID && $0.spawn === permit
         }) else { return false }
         if entries[index].operationActive {
-            entries[index].child = nil
+            entries[index].spawn = nil
         } else {
             entries.remove(at: index)
         }
         return true
+    }
+
+    func revokePendingSpawns() {
+        for entry in entries { entry.spawn?.revoke() }
+    }
+
+    // Shutdown revokes pending permits first, so no new commits can join this snapshot.
+    func waitForCommittedSubmissions() async {
+        let committed = entries.compactMap(\.spawn).filter(\.hasCommitted)
+        for permit in committed { await permit.waitForSubmission() }
+    }
+
+    func hasCommittedSpawn(for activityID: UUID) -> Bool {
+        entries.first { $0.activityID == activityID }?.spawn?.hasCommitted == true
+    }
+
+    func revokeSpawn(for activityID: UUID) -> Bool {
+        entries.first { $0.activityID == activityID }?.spawn?.revoke() ?? true
     }
 
     func presentation(for activityID: UUID) -> Presentation? {

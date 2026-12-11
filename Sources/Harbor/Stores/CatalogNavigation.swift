@@ -63,13 +63,30 @@ extension AppModel {
     func contentKind(for record: CatalogRecord) -> CatalogKind {
         state.kind(for: record.id.catalogKey, default: record.defaultKind)
     }
-    func setContentKind(_ kind: CatalogKind, for record: CatalogRecord) {
-        editIndex { $0.classify(record.id.catalogKey, as: kind, default: record.defaultKind) }
+    func setContentKind(_ kind: CatalogKind, for record: CatalogRecord) async {
+        await editIndex { candidate in
+            guard record.id.exists(in: candidate) else { throw HarborError.unavailable("目录条目已移除。") }
+            candidate.classify(record.id.catalogKey, as: kind, default: record.defaultKind)
+        }
     }
-    func toggleFavorite(_ record: CatalogRecord) {
+    func toggleFavorite(_ record: CatalogRecord) async {
         let key = record.id.catalogKey
-        editIndex { candidate in
+        await editIndex { candidate in
+            guard record.id.exists(in: candidate) else { throw HarborError.unavailable("目录条目已移除。") }
             if !candidate.favorites.insert(key).inserted { candidate.favorites.remove(key) }
+        }
+    }
+}
+
+extension CatalogRecord.ID {
+    func exists(in state: AppState) -> Bool {
+        switch self {
+        case .local(let id):
+            return state.applications?.contains(where: { $0.id == id }) == true
+        case .steam(let key):
+            guard let first = key.split(separator: ":", maxSplits: 1).first,
+                  let id = UUID(uuidString: String(first)) else { return false }
+            return state.containers.contains { $0.id == id }
         }
     }
 }

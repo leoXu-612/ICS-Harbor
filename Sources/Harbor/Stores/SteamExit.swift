@@ -1,6 +1,32 @@
 import Foundation
 import HarborCore
 
+struct SteamResidualCleanupRequest: Sendable {
+    let container: ContainerRecord
+    let containers: [ContainerRecord]
+    let cutoff: Date
+    let owner: TaskOwner
+    let atStartup: Bool
+
+    @MainActor func isCurrent(in model: AppModel) -> Bool {
+        let id = container.id
+        guard !Task.isCancelled, owner.containerID == id, model.taskRegistry.owns(owner),
+              model.state.containers == containers, containers.contains(container),
+              model.steamPowerRequests[id] != true, !model.isWorking(in: id, excluding: owner) else { return false }
+        let watch = model.steamExitWatches[id]
+        // An explicit exit owns the watch while cleanup runs. Its polling
+        // samples can still reveal a new client before the watch is published.
+        if let sample = model.polling.steamSamples[id], sample.date > (watch?.latest ?? cutoff),
+           case .running = sample.observation { return false }
+        if atStartup { return watch?.client == nil && watch?.cleanupCutoff == nil }
+        return watch?.cleanupCutoff == cutoff
+    }
+
+    @MainActor func commitSignal(_ permit: SpawnPermit, in model: AppModel) -> Bool {
+        isCurrent(in: model) && permit.commit()
+    }
+}
+
 extension AppModel {
     func publishSteamObservations(_ observations: [UUID: SteamClientObservation], targets: [ContainerRecord], sampledAt: Date) {
         for target in targets where steamPowerRequests[target.id] == nil {
@@ -58,35 +84,45 @@ extension AppModel {
                 let cutoff = applySteamExitObservation(initial, in: c.id, at: sampledAt)
                 guard case .running(let client) = initial, let clientExecutable else {
                     if let cutoff {
-                        if let cleanup = recordSteamExit(c, request: nil, cutoff: cutoff, owner: owner) { await cleanup.value }
+                        await waitForSteamCleanup(recordSteamExit(c, request: nil, cutoff: cutoff, owner: owner))
                     } else if initial == .inconclusive { notice = "无法确认 Steam 客户端身份，请在客户端菜单中退出。" }
                     else { notice = "已更新 Steam 客户端状态，请重新确认退出。" }
                     return
                 }
-                // The game scan may have taken time. Recheck the exact
-                // client immediately before dispatch, without retargeting a replacement.
+                // Keep exit observations current while staging the command.
+                // The worker revalidates the exact client after preparing its output.
                 let checkedAt = Date()
                 let (confirmed, command) = try await Task.detached(priority: .userInitiated) {
                     let observed = SteamExitProbe.clients(in: [c], containers: containers, sampledAt: checkedAt)[c.id] ?? .inconclusive
                     let command = observed == initial
-                        ? try SteamExitProbe.clientCommand(in: c, client: client, action: .shutdown,
-                                                          expectedExecutable: clientExecutable, requestID: fileID, requests: self.paths.requests)
+                        ? try SteamClientCommand.command(.shutdown, in: c, requestID: fileID, requests: self.paths.requests)
                         : nil
                     return (observed, command)
                 }.value
                 guard state.containers == containers, taskRegistry.owns(owner) else { return }
                 let confirmedCutoff = applySteamExitObservation(confirmed, in: c.id, at: checkedAt)
-                guard let command, SteamExitProbe.clientExecutable(client) == clientExecutable else {
+                guard let command else {
                     if let confirmedCutoff {
-                        if let cleanup = recordSteamExit(c, request: nil, cutoff: confirmedCutoff, owner: owner) { await cleanup.value }
+                        await waitForSteamCleanup(recordSteamExit(c, request: nil, cutoff: confirmedCutoff, owner: owner))
                     } else { notice = "无法再次确认原 Steam 客户端，退出请求未发送。" }
                     return
                 }
                 let record = ActivityRecord(title: "退出 Steam · " + c.name, detail: "等待客户端响应", state: .requested)
                 state.prependActivity(record)
                 let request = record.id
-                guard run(title: record.title, containerID: c.id, owner: owner, executable: command.executable,
-                          arguments: command.arguments, success: record.detail, requested: true, activityID: request) else { return }
+                guard await run(title: record.title, containerID: c.id, owner: owner, executable: command.executable,
+                                arguments: command.arguments, success: record.detail, requested: true, activityID: request,
+                                authorized: {
+                    self.state.containers == containers && self.steamPowerRequests[c.id] == false
+                        && self.steamExitWatches[c.id]?.client == client && !self.isWorking(in: c.id, excluding: owner)
+                },
+                                beforeSpawn: {
+                    let live = SteamExitProbe.clients(in: [c], containers: containers, sampledAt: Date())[c.id]
+                    guard live == .running(client) else {
+                        throw HarborError.unavailable("无法再次确认原 Steam 客户端，退出请求未发送。")
+                    }
+                    try SteamExitProbe.verifyClient(in: c, client: client, expectedExecutable: clientExecutable)
+                }) else { return }
                 let submitted = Date()
                 let deadline = ContinuousClock.now + .seconds(30)
                 var latest = initial
@@ -104,7 +140,7 @@ extension AppModel {
                     let cutoff = applySteamExitObservation(latest, in: c.id, at: sample.date)
                     switch latest {
                     case .absent:
-                        if let cleanup = recordSteamExit(c, request: request, cutoff: cutoff, owner: owner) { await cleanup.value }
+                        await waitForSteamCleanup(recordSteamExit(c, request: request, cutoff: cutoff, owner: owner))
                         return
                     case .running(let current) where current != client:
                         let message = "检测到新的 Steam 客户端，已停止处理旧会话的退出。"
@@ -127,6 +163,15 @@ extension AppModel {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func waitForSteamCleanup(_ cleanup: Task<Void, Never>?) async {
+        guard let cleanup else { return }
+        await withTaskCancellationHandler {
+            await cleanup.value
+        } onCancel: {
+            cleanup.cancel()
         }
     }
 
@@ -207,21 +252,15 @@ extension AppModel {
 
     private func cleanSteamResiduals(in c: ContainerRecord, containers: [ContainerRecord],
                                      before cutoff: Date, owner: TaskOwner, atStartup: Bool = false) async -> SteamResidualResult {
-        @MainActor func canClean() -> Bool {
-            guard !Task.isCancelled, state.containers == containers, containers.contains(c),
-                  taskRegistry.owns(owner), steamPowerRequests[c.id] != true,
-                  !isWorking(in: c.id, excluding: owner) else { return false }
-            let watch = steamExitWatches[c.id]
-            if atStartup { return watch?.client == nil && watch?.cleanupCutoff == nil }
-            return watch?.cleanupCutoff == cutoff
-        }
+        let request = SteamResidualCleanupRequest(container: c, containers: containers, cutoff: cutoff,
+                                                  owner: owner, atStartup: atStartup)
         var executables: [SteamProcessIdentity: String] = [:]
         return await SteamResidualCleanup.run(before: cutoff, inspect: { @MainActor in
-            guard canClean() else { return .superseded }
+            guard request.isCurrent(in: self) else { return .superseded }
             let (snapshot, sampledExecutables) = await Task.detached(priority: .utility) {
                 SteamExitProbe.residuals(in: c, containers: containers, before: cutoff, includeIdleServer: !atStartup)
             }.value
-            guard canClean() else { return .superseded }
+            guard request.isCurrent(in: self) else { return .superseded }
             // Startup only recovers helpers in a quiet prefix. A regular Steam
             // exit still waits for its wrapper to tear down.
             guard case .idle = snapshot else { return atStartup ? .superseded : snapshot }
@@ -230,9 +269,18 @@ extension AppModel {
             guard sampledExecutables.allSatisfy({ executables[$0.key] == $0.value }) else { return .superseded }
             return snapshot
         }, signal: { @MainActor candidate, stage in
-            // Keep the launch check and signal in the same MainActor turn.
-            guard canClean(), let executable = executables[candidate] else { return false }
-            return SteamExitProbe.terminate(candidate, executable: executable, stage: stage, in: c)
+            guard request.isCurrent(in: self), let executable = executables[candidate] else { return false }
+            let permit = SpawnPermit()
+            return await withTaskCancellationHandler {
+                await Task.detached(priority: .utility) {
+                    guard let signal = SteamExitProbe.prepareResidualSignal(candidate, executable: executable, in: c),
+                          await request.commitSignal(permit, in: self) else { return false }
+                    // The exact cleanup owner remains reserved until this delivery returns.
+                    return signal.deliver(stage)
+                }.value
+            } onCancel: {
+                permit.revoke()
+            }
         }, verifyGone: SteamExitProbe.isGone, wait: { duration in
             try? await Task.sleep(for: duration)
         })

@@ -21,6 +21,7 @@ extension AppModel {
     }
 
     func reserveTask(in containerID: UUID?, id: UUID = UUID(), title: String) -> TaskOwner? {
+        guard !terminating else { return nil }
         if let containerID {
             guard container(containerID) != nil, !isWorking(in: containerID) else { return nil }
         } else {

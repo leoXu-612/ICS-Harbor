@@ -10,6 +10,7 @@ struct GamePresetEditor: View {
     @State private var capabilities: DXMTCapabilities?
     @State private var showRestartGuidance = false
     @State private var isCheckingRuntime = false
+    @State private var isSaving = false
     private var container: ContainerRecord? { model.container(game.containerID) }
     private var allowed: Bool { container.map { model.canCustomize($0) } ?? false }
     private var savedPresetChanged: Bool {
@@ -104,7 +105,7 @@ struct GamePresetEditor: View {
                     Text("提醒不会强制关闭程序。置前请求由 macOS / Wine 决定；关闭自动进度后，仍可在“启动与任务”查看。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).disabled(isSaving)
             CDSHairline()
             if savedPresetChanged {
                 guidance {
@@ -115,18 +116,19 @@ struct GamePresetEditor: View {
                 restartGuidance(in: container)
             }
             HStack(spacing: CDSSpacing.tight) {
-                Button("恢复默认") { draft = GamePreset() }.cdsButton(.ghost, size: .md)
+                Button("恢复默认") { draft = GamePreset() }.cdsButton(.ghost, size: .md).disabled(isSaving)
                 Button("载入上次保存") {
                     if let previous = model.state.previousPresets[game.id] { draft = previous }
                 }
                 .cdsButton(.ghost, size: .md)
-                .disabled(model.state.previousPresets[game.id] == nil)
+                .disabled(isSaving || model.state.previousPresets[game.id] == nil)
                 Spacer()
                 Button(showRestartGuidance && draft == savedPreset ? "完成" : "取消") { dismiss() }
                     .cdsButton(.ghost, size: .md)
-                Button("保存预设", action: save)
+                    .disabled(isSaving)
+                Button(isSaving ? "正在保存…" : "保存预设", action: save)
                     .cdsButton(.primary, size: .md)
-                    .disabled(savedPreset == nil || draft == savedPreset || savedPresetChanged || isCheckingRuntime ||
+                    .disabled(isSaving || savedPreset == nil || draft == savedPreset || savedPresetChanged || isCheckingRuntime ||
                               validation != nil || (!allowed && draft.modifiesRuntime))
             }
             .padding(.horizontal, CDSSpacing.roomy)
@@ -134,6 +136,7 @@ struct GamePresetEditor: View {
         }
         .frame(width: 660, height: 720)
         .background(CDSColor.surface1)
+        .interactiveDismissDisabled(isSaving)
         .onAppear {
             if savedPreset == nil { loadCurrentPreset() }
         }
@@ -162,15 +165,20 @@ struct GamePresetEditor: View {
     }
 
     private func save() {
-        guard let savedPreset, draft != savedPreset, !savedPresetChanged, !isCheckingRuntime else { return }
-        let runtimeChanged = draft.renderer != savedPreset.renderer || draft.sync != savedPreset.sync ||
-            draft.frameLimit != savedPreset.frameLimit || draft.forceSDR != savedPreset.forceSDR ||
-            draft.handleAltTab != savedPreset.handleAltTab
-        guard model.savePreset(draft, for: game) else { return }
-        self.savedPreset = draft
-        guard runtimeChanged, container != nil else { dismiss(); return }
-        showRestartGuidance = true
-        isCheckingRuntime = true
+        guard let savedPreset, draft != savedPreset, !savedPresetChanged, !isCheckingRuntime, !isSaving else { return }
+        let value = draft
+        let runtimeChanged = value.renderer != savedPreset.renderer || value.sync != savedPreset.sync ||
+            value.frameLimit != savedPreset.frameLimit || value.forceSDR != savedPreset.forceSDR ||
+            value.handleAltTab != savedPreset.handleAltTab
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            guard await model.savePreset(value, for: game, replacing: savedPreset) else { return }
+            self.savedPreset = value
+            guard runtimeChanged, container != nil else { dismiss(); return }
+            showRestartGuidance = true
+            isCheckingRuntime = true
+        }
     }
 
     private enum RuntimeStatus: Equatable {

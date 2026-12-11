@@ -7,7 +7,7 @@ final class CatalogNavigationTests: XCTestCase {
     @MainActor
     private func makeModel() -> AppModel {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("HarborNavigation-" + UUID().uuidString)
-        return AppModel(store: StateStore(root: root))
+        return AppModel(store: StateStore(root: root), initialState: AppState())
     }
 
     @MainActor

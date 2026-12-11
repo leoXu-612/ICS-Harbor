@@ -60,7 +60,7 @@ final class CatalogLaunchAdmissionTests: XCTestCase {
         let container = ContainerRecord(name: "Fixture", wrapperPath: root.appendingPathComponent("Fixture.app").path)
         let app = WindowsApplication(containerID: container.id, name: "Fixture",
                                      executablePath: root.appendingPathComponent("Fixture.exe").path, workingDirectory: root.path)
-        let model = AppModel(store: StateStore(root: root))
+        let model = AppModel(store: StateStore(root: root), initialState: AppState())
         model.state.containers = [container]
         model.state.applications = [app]
         model.catalogSnapshotReady = true

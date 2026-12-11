@@ -5,25 +5,44 @@ extension AppModel {
     var applications: [WindowsApplication] { state.applications ?? [] }
     func addApplication() { editingApplication = nil; showAddApplication = true }
     func editApplication(_ app: WindowsApplication) { editingApplication = app; showAddApplication = true }
-    @discardableResult func saveApplication(_ app: WindowsApplication) -> Bool {
-        guard let container = container(app.containerID) else { return false }
+    @discardableResult func saveApplication(_ app: WindowsApplication, replacing expected: WindowsApplication? = nil) async -> Bool {
+        guard canPersist, let container = container(app.containerID),
+              pendingApplicationSaves.insert(app.id).inserted else { return false }
+        defer { pendingApplicationSaves.remove(app.id) }
         do {
-            try WindowsCommand.validate(app, container: container)
-            var values = applications
-            if let index = values.firstIndex(where: { $0.id == app.id }) { values[index] = app }
-            else {
-                guard !values.contains(where: { $0.containerID == app.containerID && $0.executablePath == app.executablePath }) else { throw HarborError.invalid("此环境中已经添加了这个 EXE，请编辑现有入口。") }
-                values.append(app)
-            }
-            guard editIndex({ $0.applications = values }) else { return false }
-            navigate(.library, selecting: .local(app.id))
-            notice = "已保存应用入口，未复制或移动程序文件。"; return true
+            try await Task.detached(priority: .userInitiated) {
+                try WindowsCommand.validate(app, container: container)
+            }.value
         } catch { errorMessage = error.localizedDescription; return false }
+        let saved = await editIndex { candidate in
+            var values = candidate.applications ?? []
+            let index = values.firstIndex { $0.id == app.id }
+            guard candidate.containers.contains(container), index.map({ values[$0] }) == expected else {
+                throw HarborError.unavailable("应用入口或运行环境已改变，请重新打开后再保存。")
+            }
+            if expected?.containerID != app.containerID || expected?.executablePath != app.executablePath {
+                guard !values.contains(where: {
+                    $0.id != app.id && $0.containerID == app.containerID && $0.executablePath == app.executablePath
+                }) else { throw HarborError.invalid("此环境中已经添加了这个 EXE，请编辑现有入口。") }
+            }
+            if let index { values[index] = app }
+            else { values.append(app) }
+            candidate.applications = values
+        }
+        guard saved else { return false }
+        navigate(.library, selecting: .local(app.id))
+        notice = "已保存应用入口，未复制或移动程序文件。"
+        return true
     }
-    func forgetApplication(_ app: WindowsApplication) {
+    func forgetApplication(_ app: WindowsApplication) async {
         guard Panels.confirm(title: "移除 \(app.name) 的入口？", message: "只移除 Harbor 中的启动记录，程序、文档与设置全部保留。这不是卸载。", action: "移除入口") else { return }
-        guard editIndex({ $0.removeApplication(app) }) else { return }
-        if case .local = selectedCatalogID { selectedCatalogID = nil }
+        guard await editIndex({ candidate in
+            guard candidate.applications?.contains(app) == true else {
+                throw HarborError.unavailable("应用入口已改变，请重新选择。")
+            }
+            candidate.removeApplication(app)
+        }) else { return }
+        if selectedCatalogID == .local(app.id) { selectedCatalogID = nil }
     }
     func applicationProgress(_ app: WindowsApplication) -> LaunchProgress? {
         launchProgress.values.filter { $0.applicationID == app.id }.max { $0.startedAt < $1.startedAt }
@@ -111,11 +130,12 @@ extension AppModel {
                 try checkRequest()
                 var pollingTarget = probeTarget
                 pollingTarget.completionPath = result.path
-                self.launchTargets[record.id] = pollingTarget
                 self.saveLaunchSnapshot(record.id)
-                self.run(title: record.title, containerID: container.id, owner: owner, executable: container.launcher,
-                         arguments: ["WSS-installer", launcher.path], success: "请求已发送；等待实际 Windows 进程与窗口。",
-                         requested: true, activityID: record.id)
+                await self.run(title: record.title, containerID: container.id, owner: owner, executable: container.launcher,
+                               arguments: ["WSS-installer", launcher.path], success: "请求已发送；等待实际 Windows 进程与窗口。",
+                               requested: true, activityID: record.id, launchTarget: pollingTarget, authorized: {
+                    self.launchRequestIsCurrent(owner, container: container, record: catalogRecord, admission: catalogAdmission)
+                })
             } catch {
                 guard self.launchProgress[record.id]?.isPending == true else { return }
                 self.failLaunch(record.id, reason: error.localizedDescription)

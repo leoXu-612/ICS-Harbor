@@ -84,6 +84,11 @@ enum SteamExitProbe {
     static func clientCommand(in container: ContainerRecord, client: SteamProcessIdentity, action: SteamClientCommand.Action,
                               expectedExecutable: String? = nil, requestID: UUID, requests: URL) throws
         -> (executable: String, arguments: [String]) {
+        try verifyClient(in: container, client: client, expectedExecutable: expectedExecutable)
+        return try SteamClientCommand.command(action, in: container, requestID: requestID, requests: requests)
+    }
+
+    static func verifyClient(in container: ContainerRecord, client: SteamProcessIdentity, expectedExecutable: String?) throws {
         let scope = Scope(container)
         let steamPath = canonical(container.steamExecutable)
         guard
@@ -96,7 +101,6 @@ enum SteamExitProbe {
               clientExecutable(client) == original.path else {
             throw HarborError.unavailable("无法确认原 Steam 客户端和正在运行的 Wine 环境，请稍后重试。")
         }
-        return try SteamClientCommand.command(action, in: container, requestID: requestID, requests: requests)
     }
 
     private static func hasWineServerSocket(in prefix: String) -> Bool {
@@ -171,12 +175,22 @@ enum SteamExitProbe {
         return (.idle(Set(executables.keys)), executables)
     }
 
-    static func terminate(_ candidate: SteamProcessIdentity, executable: String,
-                          stage: SteamResidualSignal, in container: ContainerRecord) -> Bool {
+    // The kernel token is a value copy tied to the original PID generation.
+    struct VerifiedResidualSignal: @unchecked Sendable {
+        fileprivate let token: audit_token_t
+
+        func deliver(_ stage: SteamResidualSignal) -> Bool {
+            var token = self.token
+            return proc_signal_with_audittoken(&token, stage == .terminate ? SIGTERM : SIGKILL) == 0
+        }
+    }
+
+    static func prepareResidualSignal(_ candidate: SteamProcessIdentity, executable: String,
+                                      in container: ContainerRecord) -> VerifiedResidualSignal? {
         // Bind delivery to the kernel's PID generation even if the process
         // exits and the numeric PID is reused after the final check.
         var port: mach_port_name_t = 0
-        guard task_name_for_pid(mach_task_self_, candidate.pid, &port) == KERN_SUCCESS else { return false }
+        guard task_name_for_pid(mach_task_self_, candidate.pid, &port) == KERN_SUCCESS else { return nil }
         defer { mach_port_deallocate(mach_task_self_, port) }
         var token = audit_token_t()
         var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size)
@@ -188,12 +202,12 @@ enum SteamExitProbe {
         let scope = Scope(container)
         guard result == KERN_SUCCESS, let current = image(of: candidate.pid, sampledAt: Date()),
               current.identity == candidate, current.path == executable, current.path.hasPrefix(scope.engine + "/"),
-              scope.windows.hasPrefix(scope.prefix + "/"), let directory = serverDirectory(for: scope.prefix) else { return false }
+              scope.windows.hasPrefix(scope.prefix + "/"), let directory = serverDirectory(for: scope.prefix) else { return nil }
         let basename = URL(fileURLWithPath: current.path).lastPathComponent
         let server = wineServers.contains(basename)
         guard server || wineLoaders.contains(basename),
-              isOrphan(current, in: scope, serverDirectory: directory, server: server) else { return false }
-        return proc_signal_with_audittoken(&token, stage == .terminate ? SIGTERM : SIGKILL) == 0
+              isOrphan(current, in: scope, serverDirectory: directory, server: server) else { return nil }
+        return VerifiedResidualSignal(token: token)
     }
 
     private static func isSystemHelper(_ name: String, basename: String) -> Bool {

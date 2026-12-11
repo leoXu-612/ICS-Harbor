@@ -213,7 +213,7 @@ final class CatalogProjectionTests: XCTestCase {
     @MainActor
     private func fixture() -> (AppModel, WindowsApplication) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("HarborCatalog-" + UUID().uuidString)
-        let model = AppModel(store: StateStore(root: root))
+        let model = AppModel(store: StateStore(root: root), initialState: AppState())
         let container = ContainerRecord(name: "Fixture", wrapperPath: root.appendingPathComponent("Fixture.app").path)
         let app = WindowsApplication(containerID: container.id, name: "Fixture app",
                                      executablePath: root.appendingPathComponent("Fixture.exe").path, workingDirectory: root.path)

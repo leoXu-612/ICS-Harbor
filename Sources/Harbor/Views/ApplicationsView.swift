@@ -35,7 +35,7 @@ struct CatalogApplicationInspector: View {
                     Spacer()
                     Menu("更多操作") {
                         Button("显示 EXE 文件") { model.reveal(app.executablePath) }
-                        Button("移除入口（保留文件）", role: .destructive) { model.forgetApplication(app) }
+                        Button("移除入口（保留文件）", role: .destructive) { Task { await model.forgetApplication(app) } }
                     }
                     .fixedSize()
                 }
@@ -111,6 +111,7 @@ struct ApplicationEditor: View {
     @State private var workingDirectory = ""
     @State private var arguments = ""
     @State private var advanced = false
+    @State private var isSaving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: CDSSpacing.base) {
@@ -168,32 +169,39 @@ struct ApplicationEditor: View {
                 }
             }
             .formStyle(.grouped)
+            .disabled(isSaving)
 
             HStack {
                 Text("请勿运行不可信 EXE；Wine 不是安全沙箱。")
                     .cdsType(10.5).foregroundStyle(CDSColor.textMuted)
                 Spacer()
-                Button("取消") { dismiss() }.cdsButton(.ghost, size: .md)
-                Button("保存入口") {
-                    guard let containerID else { return }
+                Button("取消") { dismiss() }.cdsButton(.ghost, size: .md).disabled(isSaving)
+                Button(isSaving ? "正在保存…" : "保存入口") {
+                    guard let containerID, !isSaving else { return }
+                    let original = model.editingApplication
                     let value = WindowsApplication(
-                        id: model.editingApplication?.id ?? UUID(),
+                        id: original?.id ?? UUID(),
                         containerID: containerID,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                         executablePath: executable,
                         workingDirectory: workingDirectory,
                         arguments: arguments.components(separatedBy: .newlines).filter { !$0.isEmpty }
                     )
-                    if model.saveApplication(value) { dismiss() }
+                    isSaving = true
+                    Task {
+                        defer { isSaving = false }
+                        if await model.saveApplication(value, replacing: original) { dismiss() }
+                    }
                 }
                 .cdsButton(.primary, size: .md)
-                .disabled(containerID == nil || executable.isEmpty
+                .disabled(isSaving || containerID == nil || executable.isEmpty
                           || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(CDSSpacing.section)
         .frame(width: 660, height: 600)
         .background(CDSColor.surface1)
+        .interactiveDismissDisabled(isSaving)
         .onAppear {
             if let app = model.editingApplication {
                 containerID = app.containerID

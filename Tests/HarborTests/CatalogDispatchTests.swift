@@ -29,7 +29,7 @@ final class CatalogDispatchTests: XCTestCase {
         state.containers = [c]
         state.applications = [app]
         try store.save(state)
-        let model = AppModel(store: store)
+        let model = await AppModel(store: store)
         model.catalogSnapshotReady = true
         let key = CatalogRecord.ID.local(app.id).catalogKey
         model.performQuickAction(.local(app))
@@ -42,6 +42,12 @@ final class CatalogDispatchTests: XCTestCase {
             if model.launchProgress[id]?.outcome == .failed { break }
             try await Task.sleep(for: .milliseconds(25))
         }
+        // The child can emit its receipt before the MainActor receives the spawn result.
+        while model.state.lastLaunchedAt?[key] == nil, model.launchProgress[id]?.outcome != .failed,
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await model.flushWrites()
         XCTAssertNotNil(try store.load().lastLaunchedAt?[key], model.launchProgress[id]?.failure ?? "request was not submitted")
         XCTAssertEqual(try String(contentsOf: receipt, encoding: .utf8).split(separator: "\n").map(String.init),
                        ["WSS-installer", model.paths.requests.appendingPathComponent(id.uuidString + ".vbs").path])
@@ -59,6 +65,7 @@ final class CatalogDispatchTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(model.launchProgress[rejected]?.outcome, .failed)
+        await model.flushWrites()
         XCTAssertEqual(try store.load().lastLaunchedAt?[key], date)
         XCTAssertEqual(try String(contentsOf: receipt, encoding: .utf8).split(separator: "\n").count, 2)
     }

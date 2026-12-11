@@ -69,7 +69,7 @@ struct CreateContainerView: View {
                 Spacer()
 
                 Button("取消") { dismiss() }.cdsButton(.ghost, size: .md)
-                Button("下载并创建") { model.createContainer(name: name, purpose: purpose) }
+                Button("下载并创建") { Task { await model.createContainer(name: name, purpose: purpose) } }
                     .cdsButton(.primary, size: .md)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || model.hasGlobalTask)
             }

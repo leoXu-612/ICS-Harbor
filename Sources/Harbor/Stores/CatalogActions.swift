@@ -1,5 +1,4 @@
 import Foundation
-import AppKit
 import HarborCore
 
 enum CatalogQuickAction: Equatable {
@@ -124,10 +123,8 @@ extension AppModel {
                   RuntimeMaintenance.ProcessIdentity.read(pid, before: Date()) == identity else { return nil }
             return identity
         }.value
-        guard !Task.isCancelled, let verified, state.containers == containers, stillRegistered(record),
-              let app = NSRunningApplication(processIdentifier: pid),
-              RuntimeMaintenance.ProcessIdentity.read(pid, before: Date()) == verified else { return false }
-        return app.activate(options: [.activateAllWindows])
+        guard let verified, state.containers == containers, stillRegistered(record) else { return false }
+        return activateVerifiedFocus(verified)
     }
 
     func closeCatalogRecord(_ record: CatalogRecord, expected: CatalogLiveProcess) {

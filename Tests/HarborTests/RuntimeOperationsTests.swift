@@ -15,7 +15,7 @@ final class RuntimeOperationsTests: XCTestCase {
         let root = try directory()
         let first = ContainerRecord(name: "First", wrapperPath: root.appendingPathComponent("First.app").path)
         let second = ContainerRecord(name: "Second", wrapperPath: root.appendingPathComponent("Second.app").path)
-        let model = AppModel(store: StateStore(root: root))
+        let model = AppModel(store: StateStore(root: root), initialState: AppState())
         model.state.containers = [first, second]
         model.containerSignals[first.id] = LaunchEvidence()
         model.containerSignals[second.id] = LaunchEvidence()
@@ -45,7 +45,7 @@ final class RuntimeOperationsTests: XCTestCase {
         let root = try directory()
         let first = ContainerRecord(name: "First", wrapperPath: root.appendingPathComponent("First.app").path)
         let second = ContainerRecord(name: "Second", wrapperPath: root.appendingPathComponent("Second.app").path)
-        let model = AppModel(store: StateStore(root: root))
+        let model = AppModel(store: StateStore(root: root), initialState: AppState())
         model.state.containers = [first, second]
         model.state.bindings = [first, second].map {
             DriveBinding(containerID: $0.id, letter: "D", volumeUUID: "fixture", volumeName: "Fixture")

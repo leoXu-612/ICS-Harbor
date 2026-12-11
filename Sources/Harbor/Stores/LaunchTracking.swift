@@ -151,9 +151,8 @@ extension AppModel {
                     }.value
                     try checkRequest()
                 }
-                self.launchTargets[record.id] = target
-                self.dispatchLaunch(container: container, game: game, activityID: record.id, owner: owner,
-                                    runtimeEnvironment: preset.runtimeEnvironment)
+                await self.dispatchLaunch(container: container, game: game, activityID: record.id, owner: owner,
+                                          target: target, runtimeEnvironment: preset.runtimeEnvironment, authorized: isCurrent)
             } catch {
                 guard self.launchProgress[record.id]?.isPending == true else { return }
                 self.failLaunch(record.id, reason: error.localizedDescription)
@@ -186,16 +185,19 @@ extension AppModel {
         save()
     }
     func failLaunch(_ id: UUID, reason: String) {
+        _ = taskRegistry.revokeSpawn(for: id)
         launchProgress[id]?.fail(reason, at: Date())
         endLaunchTracking(id)
     }
     func canStopTracking(_ id: UUID) -> Bool {
         guard let progress = launchProgress[id], progress.isPending else { return false }
-        return !progress.isInstaller || launchTargets[id] == nil
+        return !progress.isInstaller || (launchTargets[id] == nil && !taskRegistry.hasCommittedSpawn(for: id))
     }
 
     func stopTracking(_ id: UUID) {
         guard canStopTracking(id) else { return }
+        let revoked = taskRegistry.revokeSpawn(for: id)
+        guard revoked || launchProgress[id]?.isInstaller != true else { return }
         launchProgress[id]?.stop(at: Date())
         endLaunchTracking(id)
     }
@@ -204,12 +206,38 @@ extension AppModel {
         saveLaunchSnapshot(id)
     }
     func focusLaunch(_ id: UUID, preferSteam: Bool = false) {
-        guard let progress = launchProgress[id], let container = container(progress.containerID) else { return }
-        if let pid = preferSteam ? progress.steamPID : (progress.targetPID ?? progress.steamPID),
-           LaunchProbe.canActivate(pid, container: container, containers: state.containers),
-           let app = NSRunningApplication(processIdentifier: pid) {
-            _ = app.activate(options: [.activateAllWindows])
-        } else { notice = "还没有观察到对应窗口。请查看启动阶段或 Steam 的提示。" }
+        guard let progress = launchProgress[id], progress.isPending || progress.isObservedRunning,
+              let container = container(progress.containerID) else { return }
+        let containers = state.containers
+        let focusingSteam = preferSteam || progress.targetPID == nil
+        guard let pid = focusingSteam ? progress.steamPID : progress.targetPID,
+              let seenAt = focusingSteam ? progress.checkedAt : progress.lastProcessSeenAt else {
+            notice = "还没有观察到对应窗口。请查看启动阶段或 Steam 的提示。"
+            return
+        }
+        Task {
+            let identity = await Task.detached(priority: .userInitiated) { () -> RuntimeMaintenance.ProcessIdentity? in
+                // The PID must have existed when this launch observed it.
+                guard let identity = RuntimeMaintenance.ProcessIdentity.read(pid, before: seenAt),
+                      NativeWindowEvidence.ownerPIDs(in: .all).contains(pid),
+                      LaunchProbe.canActivate(pid, container: container, containers: containers,
+                                              resolvedExecutablePath: { _ in identity.executable }),
+                      RuntimeMaintenance.ProcessIdentity.read(pid, before: seenAt) == identity else { return nil }
+                return identity
+            }.value
+            guard !Task.isCancelled, state.containers == containers, let current = launchProgress[id],
+                  current.startedAt == progress.startedAt, current.containerID == container.id,
+                  current.isPending || current.isObservedRunning,
+                  (preferSteam ? current.steamPID : (current.targetPID ?? current.steamPID)) == pid else { return }
+            if let identity, activateVerifiedFocus(identity) { return }
+            notice = "还没有观察到对应窗口。请查看启动阶段或 Steam 的提示。"
+        }
+    }
+
+    func activateVerifiedFocus(_ identity: RuntimeMaintenance.ProcessIdentity) -> Bool {
+        guard !Task.isCancelled, let app = NSRunningApplication(processIdentifier: identity.pid),
+              NativeProcessEvidence.startTime(identity.pid) == identity.birth else { return false }
+        return app.activate(options: [.activateAllWindows])
     }
     func presentProgress(_ id: UUID) { focusedLaunchID = id; section = .activity }
     func dismissProgress() { focusedLaunchID = nil }

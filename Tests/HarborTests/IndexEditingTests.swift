@@ -1,5 +1,6 @@
 import Observation
 import XCTest
+import os
 @testable import Harbor
 @testable import HarborCore
 
@@ -29,7 +30,7 @@ final class IndexEditingTests: XCTestCase {
         var state = AppState()
         state.containers = [container]
         try store.save(state)
-        let model = AppModel(store: store)
+        let model = await AppModel(store: store)
         let game = makeGame(in: container)
         var edited = GamePreset()
         edited.showProgress = false
@@ -38,21 +39,25 @@ final class IndexEditingTests: XCTestCase {
         withObservationTracking { _ = model.state } onChange: {
             XCTAssertEqual(try? store.load().presets[game.id], preset)
         }
-        XCTAssertTrue(model.savePreset(preset, for: game))
+        let presetSaved = await model.savePreset(preset, for: game)
+        XCTAssertTrue(presetSaved)
         XCTAssertEqual(model.state.presets[game.id], preset)
         XCTAssertEqual(model.state.previousPresets[game.id], GamePreset())
-        model.restorePreset(for: game)
+        await model.restorePreset(for: game)
         XCTAssertEqual(try store.load().presets[game.id], GamePreset())
         XCTAssertEqual(try store.load().previousPresets[game.id], preset)
 
         let exe = target.appendingPathComponent("tool.exe")
         try Data([0x4d, 0x5a]).write(to: exe)
         var app = WindowsApplication(containerID: container.id, name: "Tool", executablePath: exe.path, workingDirectory: target.path)
-        XCTAssertTrue(model.saveApplication(app))
-        model.toggleFavorite(.local(app))
-        model.setContentKind(.game, for: .local(app))
+        let appSaved = await model.saveApplication(app)
+        XCTAssertTrue(appSaved)
+        await model.toggleFavorite(.local(app))
+        await model.setContentKind(.game, for: .local(app))
+        let original = app
         app.name = "Renamed"
-        XCTAssertTrue(model.saveApplication(app))
+        let appUpdated = await model.saveApplication(app, replacing: original)
+        XCTAssertTrue(appUpdated)
         let reloaded = try store.load()
         XCTAssertEqual(reloaded.applications, [app])
         XCTAssertEqual(reloaded.favorites, [app.catalogKey])
@@ -70,7 +75,7 @@ final class IndexEditingTests: XCTestCase {
         state.previousPresets[game.id] = .init(renderer: .dxmt)
         try store.save(state)
         let original = try Data(contentsOf: store.stateURL)
-        let model = AppModel(store: store)
+        let model = await AppModel(store: store)
         try FileManager.default.createDirectory(at: store.backupURL, withIntermediateDirectories: false)
         model.navigate(.source(.steam), selecting: .steam(game.id))
         model.showCreate = true
@@ -81,12 +86,14 @@ final class IndexEditingTests: XCTestCase {
         withObservationTracking { _ = model.state } onChange: {
             XCTFail("A failed write published index state")
         }
-        model.toggleFavorite(.steam(game))
-        model.setContentKind(.application, for: .steam(game))
-        model.restorePreset(for: game)
-        XCTAssertFalse(model.saveApplication(app))
-        model.createContainer(name: "New")
-        XCTAssertFalse(model.editIndex { $0.removeContainer(container.id) })
+        await model.toggleFavorite(.steam(game))
+        await model.setContentKind(.application, for: .steam(game))
+        await model.restorePreset(for: game)
+        let appSaved = await model.saveApplication(app)
+        XCTAssertFalse(appSaved)
+        await model.createContainer(name: "New")
+        let containerRemoved = await model.editIndex { $0.removeContainer(container.id) }
+        XCTAssertFalse(containerRemoved)
 
         XCTAssertTrue(model.state.favorites.isEmpty)
         XCTAssertNil(model.state.contentKinds)
@@ -110,11 +117,14 @@ final class IndexEditingTests: XCTestCase {
         state.schema = 2
         try store.save(state)
         let original = try Data(contentsOf: store.stateURL)
-        let model = AppModel(store: store)
+        let model = await AppModel(store: store)
 
-        XCTAssertFalse(model.editIndex { _ in XCTFail("Editing should be disabled after a load failure") })
+        let edited = await model.editIndex { _ in XCTFail("Editing should be disabled after a load failure") }
+        XCTAssertFalse(edited)
         let app = WindowsApplication(containerID: container.id, name: "Tool", executablePath: "/Tool.exe", workingDirectory: "/")
-        model.toggleFavorite(.local(app))
+        await model.toggleFavorite(.local(app))
+        model.save()
+        await model.flushWrites()
         XCTAssertTrue(model.state.favorites.isEmpty)
         XCTAssertEqual(try Data(contentsOf: store.stateURL), original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.backupURL.path))
@@ -126,7 +136,7 @@ final class IndexEditingTests: XCTestCase {
         var state = AppState()
         state.containers = [container]
         try store.save(state)
-        let model = AppModel(store: store)
+        let model = await AppModel(store: store)
         try FileManager.default.createDirectory(at: store.backupURL, withIntermediateDirectories: false)
         let binding = DriveBinding(containerID: container.id, letter: "D", volumeUUID: "disk-id", volumeName: "Disk")
         let link = container.prefix + "/dosdevices/d:"
@@ -143,5 +153,99 @@ final class IndexEditingTests: XCTestCase {
         XCTAssertTrue(retry)
         XCTAssertEqual(model.state.bindings, [binding])
         XCTAssertEqual(try store.load().bindings, [binding])
+    }
+
+    @MainActor
+    func testConcurrentIndexEditsKeepLiveHistoryAndCoalescePendingSaves() async throws {
+        let (store, _, _) = try fixture()
+        try store.save(AppState())
+        let model = await AppModel(store: store)
+        let enteredWriter = expectation(description: "first write reached background executor")
+        let resume = DispatchSemaphore(value: 0)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        model.persistence = StatePersistence { snapshot, root in
+            XCTAssertFalse(Thread.isMainThread)
+            let first = writes.withLock { count in count += 1; return count == 1 }
+            if first {
+                enteredWriter.fulfill()
+                guard resume.wait(timeout: .now() + 10) == .success else {
+                    throw HarborError.unavailable("fixture writer timed out")
+                }
+            }
+            try StateStore(root: root).save(snapshot)
+        }
+        let first = Task { await model.editIndex { _ = $0.favorites.insert("first") } }
+        await fulfillment(of: [enteredWriter], timeout: 5)
+        XCTAssertTrue(model.state.favorites.isEmpty)
+        XCTAssertTrue(try store.load().favorites.isEmpty)
+
+        let activity = ActivityRecord(title: "Fixture activity", detail: "New while writing", state: .succeeded)
+        model.state.prependActivity(activity)
+        for _ in 0..<10 { model.save() }
+        let second = Task { await model.editIndex { _ = $0.favorites.insert("second") } }
+        resume.signal()
+
+        let firstSaved = await first.value
+        let secondSaved = await second.value
+        await model.flushWrites()
+        XCTAssertTrue(firstSaved)
+        XCTAssertTrue(secondSaved)
+        XCTAssertEqual(writes.withLock { $0 }, 3)
+        XCTAssertEqual(model.state.activity.map(\.id), [activity.id])
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.activity.map(\.id), [activity.id])
+        XCTAssertEqual(reloaded.favorites, ["first", "second"])
+    }
+
+    @MainActor
+    func testFlushRetriesFailedHistoryWriteWithCurrentActivity() async throws {
+        let (store, _, _) = try fixture()
+        try store.save(AppState())
+        let model = await AppModel(store: store)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        model.persistence = StatePersistence { snapshot, root in
+            let first = writes.withLock { count in count += 1; return count == 1 }
+            if first { throw HarborError.unavailable("fixture write failure") }
+            try StateStore(root: root).save(snapshot)
+        }
+        let activity = ActivityRecord(title: "Retry fixture", detail: "Finished", state: .succeeded)
+        model.state.prependActivity(activity)
+
+        model.save()
+        await model.flushWrites()
+
+        XCTAssertEqual(writes.withLock { $0 }, 2)
+        XCTAssertEqual(try store.load().activity.map(\.id), [activity.id])
+    }
+
+    @MainActor
+    func testConcurrentApplicationImportsRejectDuplicatesAndStaleEditsCannotRestoreDeletedRows() async throws {
+        let (store, container, target) = try fixture()
+        var state = AppState()
+        state.containers = [container]
+        try store.save(state)
+        let model = await AppModel(store: store)
+        let file = target.appendingPathComponent("same.exe")
+        try Data([0x4d, 0x5a]).write(to: file)
+        let first = WindowsApplication(containerID: container.id, name: "First", executablePath: file.path, workingDirectory: target.path)
+        let second = WindowsApplication(containerID: container.id, name: "Second", executablePath: file.path, workingDirectory: target.path)
+
+        async let one = model.saveApplication(first)
+        async let two = model.saveApplication(second)
+        let results = await [one, two]
+        XCTAssertEqual(results.filter { $0 }.count, 1)
+        let saved = try XCTUnwrap(model.applications.first)
+        XCTAssertEqual(try store.load().applications, [saved])
+
+        let deleted = await model.editIndex { $0.removeApplication(saved) }
+        XCTAssertTrue(deleted)
+        var stale = saved
+        stale.name = "Stale editor"
+        let resaved = await model.saveApplication(stale, replacing: saved)
+        XCTAssertFalse(resaved)
+        await model.toggleFavorite(.local(saved))
+        XCTAssertTrue(model.applications.isEmpty)
+        XCTAssertEqual(try store.load().applications, [])
+        XCTAssertTrue(try store.load().favorites.isEmpty)
     }
 }

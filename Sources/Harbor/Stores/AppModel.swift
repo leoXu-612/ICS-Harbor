@@ -77,20 +77,65 @@ import Observation
     var focusedLaunchID: UUID?
     var lastRefreshedAt: Date?
     @ObservationIgnored private let store: StateStore
-    @ObservationIgnored private var canPersist = true
+    @ObservationIgnored private(set) var canPersist = true
+    @ObservationIgnored var persistence = StatePersistence()
+    @ObservationIgnored private var historyWriteQueued = false
+    @ObservationIgnored private var historyWriteFailed = false
+    @ObservationIgnored private var pendingPresetSaves: Set<String> = []
+    @ObservationIgnored var pendingApplicationSaves: Set<UUID> = []
+    @ObservationIgnored private var isCreatingContainer = false
     @ObservationIgnored var launchTargets: [UUID: LaunchProbeTarget] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let logger = Logger(subsystem: "local.harbor.desktop", category: "workflow")
 
+    private(set) var isReady = true
+    @ObservationIgnored private(set) var terminating = false
+
     convenience init() {
-        let store = StateStore(root: AppPaths.root)
-        let firstRun = !FileManager.default.fileExists(atPath: store.stateURL.path)
-        self.init(store: store)
-        if canPersist {
-            state.interruptActivities()
-            if firstRun { state.containers.append(contentsOf: ContainerDiscovery.discover()) }
-            save()
+        self.init(store: StateStore(root: AppPaths.root), initialState: AppState())
+        isReady = false
+        canPersist = false
+        Task {
+            await loadInitialState(recoverSession: true)
+            guard !terminating else { return }
+            if canPersist { save() }
+            isReady = true
+            startSession()
         }
+    }
+
+    convenience init(store: StateStore) async {
+        self.init(store: store, initialState: AppState())
+        await loadInitialState(recoverSession: false)
+    }
+
+    init(store: StateStore, initialState: AppState) {
+        self.store = store
+        self.paths = AppPaths(dataRoot: store.root)
+        self.storage = StorageMaintenance(root: store.root)
+        self.state = initialState
+    }
+
+    private func loadInitialState(recoverSession: Bool) async {
+        let store = store
+        do {
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                let firstRun = recoverSession && !FileManager.default.fileExists(atPath: store.stateURL.path)
+                var loaded = try store.load()
+                if recoverSession { loaded.interruptActivities() }
+                if firstRun { loaded.containers.append(contentsOf: ContainerDiscovery.discover()) }
+                return loaded
+            }.value
+            guard !terminating else { return }
+            state = loaded
+            canPersist = true
+        } catch {
+            canPersist = false
+            errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func startSession() {
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in await self?.volumeChanged() }
@@ -100,11 +145,13 @@ import Observation
         let startup = Date()
         let protection = storageProtection
         Task {
+            guard canPersist, !terminating else { return }
             do { _ = try await storage.retainOnStartup(protecting: protection, before: startup) }
             catch { logger.error("Startup retention: \(error.localizedDescription, privacy: .public)") }
         }
         Task {
             await refresh()
+            guard !terminating else { return }
             if let id = UserDefaults.standard.string(forKey: "prewarmSteamContainer"),
                let target = installedSteamEnvironments.first(where: { $0.id.uuidString == id }),
                containerSignals[target.id]?.steamPID == nil, !busy.contains(target.id) {
@@ -114,12 +161,14 @@ import Observation
         }
     }
 
-    init(store: StateStore) {
-        self.store = store
-        self.paths = AppPaths(dataRoot: store.root)
-        self.storage = StorageMaintenance(root: store.root)
-        do { state = try store.load() }
-        catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
+    func finishSession() async {
+        terminating = true
+        taskRegistry.revokePendingSpawns()
+        polling.enabled = false
+        polling.timer?.cancel()
+        await steamLibraryPrewarm.shutdown()
+        await taskRegistry.waitForCommittedSubmissions()
+        await flushWrites()
     }
 
     var readyCount: Int { games.filter { $0.availability == .ready }.count }
@@ -127,21 +176,76 @@ import Observation
     func container(_ id: UUID) -> ContainerRecord? { state.containers.first { $0.id == id } }
     func preset(_ id: String) -> GamePreset { state.presets[id] ?? .init() }
 
-    @discardableResult func save() -> Bool {
-        canPersist && writeState(state)
+    func save() {
+        guard canPersist, !historyWriteQueued else { return }
+        historyWriteQueued = true
+        persistence.enqueue { [self] in
+            // Calls made while this snapshot writes get one later snapshot.
+            historyWriteQueued = false
+            historyWriteFailed = !(await writeState(state))
+        }
     }
 
-    @discardableResult func editIndex(_ edit: (inout AppState) -> Void) -> Bool {
+    func flushWrites() async {
+        await persistence.flush()
+        if historyWriteFailed {
+            save()
+            await persistence.flush()
+        }
+    }
+
+    @discardableResult
+    func editIndex(_ edit: @escaping @MainActor (inout AppState) throws -> Void) async -> Bool {
+        guard canPersist, !terminating else { return false }
+        return await persistence.enqueue { [self] in
+            await commitIndex { candidate in
+                try edit(&candidate)
+                return true
+            }
+        }.value
+    }
+
+    private func commitIndex(_ edit: @MainActor (inout AppState) throws -> Bool) async -> Bool {
         guard canPersist else { return false }
         var candidate = state
-        edit(&candidate)
-        guard writeState(candidate) else { return false }
+        do {
+            guard try edit(&candidate) else { return false }
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+        guard await writeState(candidate) else { return false }
+        // Only the FIFO edits metadata. Live task history can change during the disk write.
+        candidate.activity = state.activity
         state = candidate
         return true
     }
 
-    private func writeState(_ candidate: AppState) -> Bool {
-        do { try store.save(candidate); return true } catch { errorMessage = "无法保存 Harbor 配置：\(error.localizedDescription)"; return false }
+    private func writeState(_ candidate: AppState) async -> Bool {
+        do {
+            try await persistence.write(candidate, root: store.root)
+            return true
+        } catch {
+            errorMessage = "无法保存 Harbor 配置：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func persistSuccessfulSubmission(_ id: UUID, at submittedAt: Date = Date()) {
+        guard canPersist else { return }
+        guard let entry = launchProgress[id]?.catalogID else { save(); return }
+        persistence.enqueue { [self] in
+            let saved = await commitIndex { candidate in
+                guard entry.exists(in: candidate) else { return false }
+                var timestamps = candidate.lastLaunchedAt ?? [:]
+                let key = entry.catalogKey
+                if let recorded = timestamps[key], recorded >= submittedAt { return false }
+                timestamps[key] = submittedAt
+                candidate.lastLaunchedAt = timestamps
+                return true
+            }
+            if !saved { save() }
+        }
     }
     private func volumeChanged() async {
         let before = offlineCount
@@ -184,29 +288,46 @@ import Observation
             }
         }
     }
-    @discardableResult func savePreset(_ value: GamePreset, for game: GameRecord) -> Bool {
-        guard canPersist, let container = container(game.containerID) else { return false }
+    @discardableResult func savePreset(_ value: GamePreset, for game: GameRecord, replacing expected: GamePreset? = nil) async -> Bool {
+        guard canPersist, !terminating, let container = container(game.containerID) else { return false }
         if !canCustomize(container) && value.modifiesRuntime { errorMessage = "请先允许并备份此环境的图形参数管理。启动行为选项无需这项授权。"; return false }
+        let previous = expected ?? preset(game.id)
+        guard pendingPresetSaves.insert(game.id).inserted else { return false }
+        defer { pendingPresetSaves.remove(game.id) }
         if value.hasDXMTOverrides {
             do {
-                let baseline = try RuntimeControl.baseline(container, root: self.paths.backups)
-                try DXMTCapabilities.read(container).validate(value, renderer: RuntimeControl.effectiveRenderer(value, baseline: baseline))
+                let backups = paths.backups
+                try await Task.detached(priority: .userInitiated) {
+                    let baseline = try RuntimeControl.baseline(container, root: backups)
+                    try DXMTCapabilities.read(container).validate(value, renderer: RuntimeControl.effectiveRenderer(value, baseline: baseline))
+                }.value
             } catch { errorMessage = error.localizedDescription; return false }
         }
-        let saved = editIndex { candidate in
-            candidate.previousPresets[game.id] = candidate.presets[game.id] ?? .init()
+        let saved = await editIndex { candidate in
+            guard candidate.containers.contains(container), (candidate.presets[game.id] ?? .init()) == previous else {
+                throw HarborError.unavailable("预设或运行环境已改变，请重新载入后再保存。")
+            }
+            guard self.canCustomize(container) || !value.modifiesRuntime else {
+                throw HarborError.protected("请先允许并备份此环境的图形参数管理。")
+            }
+            candidate.previousPresets[game.id] = previous
             candidate.presets[game.id] = value
         }
         guard saved else { return false }
         notice = "预设已保存。启动行为在下次请求生效；运行时参数只在环境停止后应用，不影响正在运行的游戏。"
         return true
     }
-    func restorePreset(for game: GameRecord) {
-        guard let previous = state.previousPresets[game.id] else { return }
-        let saved = editIndex { candidate in
-            candidate.previousPresets[game.id] = candidate.presets[game.id] ?? .init()
-            candidate.presets[game.id] = previous
-        }
+    func restorePreset(for game: GameRecord) async {
+        guard canPersist, !terminating else { return }
+        let saved = await persistence.enqueue { [self] in
+            await commitIndex { candidate in
+                guard candidate.containers.contains(where: { $0.id == game.containerID }),
+                      let previous = candidate.previousPresets[game.id] else { return false }
+                candidate.previousPresets[game.id] = candidate.presets[game.id] ?? .init()
+                candidate.presets[game.id] = previous
+                return true
+            }
+        }.value
         guard saved else { return }
         notice = "已恢复上一次保存的预设。运行中配置未改变。"
     }
@@ -217,26 +338,38 @@ import Observation
                 let discovered = try await Task.detached(priority: .userInitiated) {
                     try ContainerDiscovery.validateWrapper(url)
                 }.value
-                if state.containers.contains(where: { URL(fileURLWithPath: $0.wrapperPath).standardizedFileURL == url.standardizedFileURL }) {
-                    notice = "这个容器已经关联。"
-                    return
-                }
-                guard editIndex({ $0.containers.append(discovered) }) else { return }
+                guard !terminating else { return }
+                let saved = await persistence.enqueue { [self] in
+                    await commitIndex { candidate in
+                        if candidate.containers.contains(where: {
+                            URL(fileURLWithPath: $0.wrapperPath).standardizedFileURL.path == discovered.wrapperPath
+                        }) {
+                            notice = "这个容器已经关联。"
+                            return false
+                        }
+                        candidate.containers.append(discovered)
+                        return true
+                    }
+                }.value
+                guard saved else { return }
                 await refresh()
             } catch { errorMessage = error.localizedDescription }
         }
     }
-    func createContainer(name: String, purpose: ContainerPurpose = .steam) {
+    func createContainer(name: String, purpose: ContainerPurpose = .steam) async {
+        guard canPersist, !terminating, !isCreatingContainer else { return }
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, cleaned.count <= 60 else { errorMessage = "容器名称需要 1–60 个字符。"; return }
         guard !hasGlobalTask else { errorMessage = "请等待当前任务结束。"; return }
+        isCreatingContainer = true
+        defer { isCreatingContainer = false }
         let id = UUID()
         let path = self.paths.containers.appendingPathComponent(id.uuidString).appendingPathComponent("Runtime.app").path
         var record = ContainerRecord(id: id, name: cleaned, wrapperPath: path, origin: .managed)
         record.purpose = purpose
-        guard editIndex({ $0.containers.append(record) }) else { return }
+        guard await editIndex({ $0.containers.append(record) }) else { return }
         showCreate = false; section = .activity
-        provision(record)
+        if !terminating { provision(record) }
     }
     func provision(_ container: ContainerRecord, installSteam: Bool? = nil) {
         guard container.origin == .managed else { errorMessage = "不会重建关联的外部容器。"; return }
@@ -254,7 +387,7 @@ import Observation
                 env["HARBOR_CACHE_DIR"] = self.paths.cache.path
                 env["HARBOR_CONTAINER_ID"] = container.id.uuidString
                 let steam = installSteam ?? container.preparesSteam
-                model.run(title: "准备 \(container.name)", containerID: container.id, owner: owner, executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
+                await model.run(title: "准备 \(container.name)", containerID: container.id, owner: owner, executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
             }
         }
     }
@@ -292,15 +425,31 @@ import Observation
         guard let container = container(game.containerID) else { return }
         beginLaunch(container: container, game: game)
     }
-    func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, owner: TaskOwner, runtimeEnvironment: [String: String] = [:]) {
+    func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, owner: TaskOwner,
+                        target: LaunchProbeTarget, runtimeEnvironment: [String: String],
+                        authorized: @escaping @MainActor @Sendable () -> Bool) async {
+        guard taskRegistry.owns(owner), owner.containerID == container.id, owner.id == activityID,
+              authorized() else { return }
         do {
-            guard taskRegistry.owns(owner), owner.containerID == container.id, owner.id == activityID,
-                  launchProgress[activityID]?.isPending == true else { return }
-            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID, requests: self.paths.requests)
+            let requests = paths.requests
+            let command = try await Task.detached(priority: .userInitiated) {
+                try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID, requests: requests)
+            }.value
+            guard authorized() else {
+                if launchProgress[activityID]?.isPending == true {
+                    failLaunch(activityID, reason: "启动目标或运行环境已改变，请重新选择。")
+                }
+                return
+            }
             var environment = ProcessInfo.processInfo.environment
             environment.merge(runtimeEnvironment) { _, selected in selected }
-            run(title: "启动 \(game?.name ?? "Steam")", containerID: container.id, owner: owner, executable: command.executable, arguments: command.arguments, environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
-        } catch { failLaunch(activityID, reason: error.localizedDescription) }
+            await run(title: "启动 \(game?.name ?? "Steam")", containerID: container.id, owner: owner,
+                      executable: command.executable, arguments: command.arguments, environment: environment,
+                      success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID,
+                      launchTarget: target, authorized: authorized)
+        } catch {
+            if launchProgress[activityID]?.isPending == true { failLaunch(activityID, reason: error.localizedDescription) }
+        }
     }
     func endManagedRuntime(_ container: ContainerRecord) {
         guard container.origin == .managed else { return }
@@ -331,7 +480,12 @@ import Observation
                 try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.requireIdle(container, message: unavailable)
                 }.value
-                guard model.editIndex({ $0.removeContainer(container.id) }) else { return }
+                guard await model.editIndex({ candidate in
+                    guard candidate.containers.contains(container) else {
+                        throw HarborError.unavailable("运行环境已改变，请重新选择。")
+                    }
+                    candidate.removeContainer(container.id)
+                }) else { return }
                 if case .steam = model.selectedCatalogID { model.selectedCatalogID = nil }
                 model.notice = "记录已移除，原文件保留在原位置。"
                 Task { await model.refresh() }
@@ -375,7 +529,10 @@ import Observation
 
         var binding = binding
         binding.letter = binding.letter.uppercased()
-        let saved = editIndex { candidate in
+        let saved = await editIndex { candidate in
+            guard candidate.containers.contains(container) else {
+                throw HarborError.unavailable("工作中的运行环境已改变，请重新选择。")
+            }
             candidate.bindings.removeAll { $0.id == binding.id }
             candidate.bindings.append(binding)
         }
@@ -414,8 +571,10 @@ import Observation
 
     @discardableResult
     func run(title: String, containerID: UUID?, owner: TaskOwner? = nil, executable: String, arguments: [String],
-             environment: [String: String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) -> Bool {
-        guard let work = owner ?? reserveTask(in: containerID, title: title),
+             environment: [String: String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil,
+             launchTarget: LaunchProbeTarget? = nil, authorized: @escaping @MainActor @Sendable () -> Bool = { true },
+             beforeSpawn: (@Sendable () throws -> Void)? = nil) async -> Bool {
+        guard !terminating, let work = owner ?? reserveTask(in: containerID, title: title),
               work.containerID == containerID, taskRegistry.owns(work) else {
             errorMessage = "请等待当前环境任务结束。"
             return false
@@ -427,46 +586,50 @@ import Observation
         }
 
         let id = state.beginTaskActivity(title: title, reusing: activityID)
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.environment = environment
-        var requestOutput: FileHandle?
-        defer { try? requestOutput?.close() }
+        let trackedLaunch = launchProgress[id] != nil
+        let locksScope = !requested || owner == nil || launchProgress[id]?.isInstaller == true
+        let requestName = arguments.last.map { URL(fileURLWithPath: $0).lastPathComponent }
+        guard let permit = taskRegistry.reserveSpawn(activityID: id, title: title, requestName: requestName,
+                                                      locksScope: locksScope, for: work) else { return false }
+        defer { permit.publishSubmission() }
+        let log = requested ? paths.dataRoot.appendingPathComponent("Logs/\(id.uuidString).log") : nil
+        let storage = storage
+        save()
 
         do {
-            // Normal launches may leave the wrapper process alive after a window
-            // appears. LaunchProgress owns the pending lock for those requests.
-            let locksScope = !requested || owner == nil || launchProgress[id]?.isInstaller == true
-            guard taskRegistry.attach(process, activityID: id, title: title, locksScope: locksScope, to: work) else {
-                throw HarborError.unavailable("此环境已有子任务。")
+            let spawned = try await withTaskCancellationHandler {
+                await flushWrites()
+                return try await Task.detached(priority: .userInitiated) { [weak self] in
+                    try await CommandTransport.spawn(executable: executable, arguments: arguments, environment: environment,
+                                                     log: log, storage: storage, permit: permit, authorized: { [weak self] in
+                        guard let self, !self.terminating, self.taskRegistry.owns(work), authorized() else { return false }
+                        return !trackedLaunch || self.launchProgress[id]?.isPending == true
+                    }, beforeSpawn: beforeSpawn, output: { [weak self] update in
+                        Task { @MainActor in self?.appendLog(update, id: id, owner: work) }
+                    })
+                }.value
+            } onCancel: {
+                permit.revoke()
             }
-            save()
-            let cacheUse = environment?["HARBOR_CACHE_DIR"] == nil ? nil : try storage.acquireCacheUse()
+            logger.info("Task started: \(title, privacy: .public)")
             if requested {
-                let logs = store.root.appendingPathComponent("Logs")
-                try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-                let log = logs.appendingPathComponent("\(id.uuidString).log")
-                FileManager.default.createFile(atPath: log.path, contents: nil)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
-                requestOutput = try FileHandle(forWritingTo: log)
-                process.standardOutput = requestOutput
-                process.standardError = requestOutput
-            } else {
-                process.standardOutput = pipe
-                process.standardError = pipe
-                pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty else { handle.readabilityHandler = nil; return }
-                    let text = LogRedactor.redact(String(decoding: data, as: UTF8.self))
-                    Task { @MainActor in self?.appendLog(text, id: id, owner: work) }
+                if let index = state.activity.firstIndex(where: { $0.id == id }) {
+                    state.activity[index].markRequestSubmitted()
+                    if activityID == nil { state.activity[index].detail = success }
                 }
+                if activityID == nil { notice = success }
+                persistSuccessfulSubmission(id, at: spawned.submittedAt)
             }
-            process.terminationHandler = { [weak self, cacheUse] stopped in
-                withExtendedLifetime(cacheUse) {}
-                Task { @MainActor in
-                    guard let self, self.taskRegistry.detach(stopped, activityID: id, from: work) else { return }
-                    let status = stopped.terminationStatus
+            permit.publishSubmission()
+            if requested {
+                await flushWrites()
+                if let launchTarget, launchProgress[id]?.isPending == true { launchTargets[id] = launchTarget }
+                Task { await self.syncObservations() }
+            }
+            Task { @MainActor [weak self] in
+                for await status in spawned.exits {
+                    withExtendedLifetime(spawned.process) {}
+                    guard let self, self.taskRegistry.finishSpawn(permit, activityID: id, owner: work) else { return }
                     self.recordProcessExit(status, id: id, usesExistingActivity: activityID != nil,
                                            requested: requested, success: success)
                     self.save()
@@ -474,31 +637,14 @@ import Observation
                     self.logger.info("Task completed with exit \(status)")
                 }
             }
-            try process.run()
-            logger.info("Task started: \(title, privacy: .public)")
-            if requested {
-                if let index = state.activity.firstIndex(where: { $0.id == id }) {
-                    state.activity[index].markRequestSubmitted()
-                }
-                if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == id }) { state.activity[index].detail = success } }
-                if let entry = launchProgress[id]?.catalogID {
-                    editIndex { state in
-                        if state.lastLaunchedAt == nil { state.lastLaunchedAt = [:] }
-                        state.lastLaunchedAt?[entry.catalogKey] = Date()
-                    }
-                } else {
-                    save()
-                }
-                Task { await self.syncObservations() }
-            }
             return true
         } catch {
-            pipe.fileHandleForReading.readabilityHandler = nil
-            process.terminationHandler = nil
-            _ = taskRegistry.detach(process, activityID: id, from: work)
-            errorMessage = error.localizedDescription
-            recordTaskFailure(id, reason: error.localizedDescription)
-            if activityID != nil { failLaunch(id, reason: error.localizedDescription) }
+            _ = taskRegistry.finishSpawn(permit, activityID: id, owner: work)
+            if trackedLaunch, launchProgress[id]?.isPending != true { return false }
+            let reason = error is CancellationError ? "请求已取消或运行环境已改变，未启动进程。" : error.localizedDescription
+            errorMessage = reason
+            recordTaskFailure(id, reason: reason)
+            if trackedLaunch { failLaunch(id, reason: reason) }
             save()
             return false
         }
@@ -525,30 +671,75 @@ import Observation
         state.activity[index].detail = reason
     }
 
-    private func appendLog(_ text: String, id: UUID, owner: TaskOwner) {
+    func appendLog(_ update: TaskLogUpdate, id: UUID, owner: TaskOwner) {
         guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
-        state.activity[index].log = String((state.activity[index].log + text).suffix(24_000))
+        state.activity[index].log = String((state.activity[index].log + update.text).suffix(TaskLogUpdate.logLimit))
         guard var presentation = taskRegistry.presentation(for: id) else { return }
-        if text.contains("下载官方文件") { presentation.progress = nil }
-        if let pattern = try? NSRegularExpression(pattern: #"(\d{1,3}(?:\.\d+)?)%"#),
-           let match = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).last,
-           let range = Range(match.range(at: 1), in: text), let percent = Double(text[range]), percent <= 100 {
-            presentation.progress = percent / 100
-            presentation.stage = String(format: "正在下载当前组件 · %.1f%%", percent)
-        } else if let last = text.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
-                  last.count < 160, !last.contains("###") {
-            presentation.stage = last
+        switch update.presentation {
+        case .unchanged:
+            return
+        case .clearProgress:
+            guard presentation.progress != nil else { return }
             presentation.progress = nil
+        case .stage(let stage, let progress):
+            guard presentation.stage != stage || presentation.progress != progress else { return }
+            presentation.stage = stage
+            presentation.progress = progress
         }
         taskRegistry.updatePresentation(presentation, for: id, owner: owner)
     }
+
     func exportDiagnostics() {
         let version = AppPaths.version
-        let overview = "Harbor \(version) · 本地诊断\n系统：\(ProcessInfo.processInfo.operatingSystemVersionString)\n容器：\(state.containers.count) · 游戏记录：\(games.count) · 已安装：\(readyCount) · 离线：\(offlineCount)\n"
-        let containers = state.containers.map { "\($0.name) | \($0.displayOrigin) | \(Format.path($0.wrapperPath))" }.joined(separator: "\n")
-        let tasks = state.activity.prefix(15).map { "\n\($0.title) [\($0.state.rawValue)]\n\($0.detail)\n\($0.log)" }.joined(separator: "\n")
-        do { try Panels.exportText(LogRedactor.redact(overview + containers + "\n" + warnings.joined(separator: "\n") + tasks)) }
-        catch { errorMessage = error.localizedDescription }
+        let containers = state.containers
+        let games = self.games
+        let warnings = self.warnings
+        let recentTasks = Array(state.activity.prefix(15))
+        Task {
+            do {
+                try await Panels.exportText {
+                    let ready = games.filter { $0.availability == .ready }.count
+                    let offline = games.filter { $0.availability == .offline }.count
+                    let overview = "Harbor \(version) · 本地诊断\n系统：\(ProcessInfo.processInfo.operatingSystemVersionString)\n容器：\(containers.count) · 游戏记录：\(games.count) · 已安装：\(ready) · 离线：\(offline)\n"
+                    let environments = containers.map { "\($0.name) | \($0.displayOrigin) | \(Format.path($0.wrapperPath))" }.joined(separator: "\n")
+                    let tasks = recentTasks.map { "\n\($0.title) [\($0.state.rawValue)]\n\($0.detail)\n\($0.log)" }.joined(separator: "\n")
+                    return LogRedactor.redact(overview + environments + "\n" + warnings.joined(separator: "\n") + tasks)
+                }
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
     func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+}
+
+/// Redacted output and its presentation change, prepared before hopping to MainActor.
+struct TaskLogUpdate: Sendable {
+    enum Presentation: Sendable {
+        case unchanged
+        case clearProgress
+        case stage(String, progress: Double?)
+    }
+
+    static let logLimit = 24_000
+    private static let progressPattern = try? NSRegularExpression(pattern: #"(\d{1,3}(?:\.\d+)?)%"#)
+
+    let text: String
+    let presentation: Presentation
+
+    init(_ data: Data) {
+        let redacted = LogRedactor.redact(String(decoding: data, as: UTF8.self))
+        text = String(redacted.suffix(Self.logLimit))
+
+        if let match = Self.progressPattern?.matches(in: redacted, range: NSRange(redacted.startIndex..., in: redacted)).last,
+           let range = Range(match.range(at: 1), in: redacted),
+           let percent = Double(redacted[range]), percent <= 100 {
+            let stage = String(format: "正在下载当前组件 · %.1f%%", percent)
+            presentation = .stage(stage, progress: percent / 100)
+        } else if let last = redacted.components(separatedBy: .newlines).last(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }), last.count < 160, !last.contains("###") {
+            presentation = .stage(last, progress: nil)
+        } else {
+            presentation = redacted.contains("下载官方文件") ? .clearProgress : .unchanged
+        }
+    }
 }

@@ -141,11 +141,11 @@ struct CatalogItemControls: View {
     var body: some View {
         Button(entry.favorite ? "取消收藏" : "加入收藏",
                systemImage: entry.favorite ? "star.slash" : "star") {
-            model.toggleFavorite(entry.record)
+            Task { await model.toggleFavorite(entry.record) }
         }
         Menu("划分为") {
             Picker("类型", selection: Binding(get: { entry.kind }, set: { kind in
-                model.setContentKind(kind, for: entry.record)
+                Task { await model.setContentKind(kind, for: entry.record) }
             })) {
                 Text(CatalogKind.game.title).tag(CatalogKind.game)
                 Text(CatalogKind.application.title).tag(CatalogKind.application)
