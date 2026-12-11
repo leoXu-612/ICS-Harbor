@@ -73,18 +73,74 @@ public struct DXMTCapabilities: Sendable {
     public var frameLimit: Bool
     public var forceSDR: Bool
     public var handleAltTab: Bool
+    public let metalFXSpatial: Bool
+    public let shaderCachePath: Bool
+    public let logLevel: Bool
+
     public static func read(_ container: ContainerRecord) -> DXMTCapabilities {
         let root = container.layout.contents + "/Frameworks/renderer/dxmt/wine/"
-        let files = ["x86_64-windows", "i386-windows"].compactMap { arch -> Data? in
-            try? Data(contentsOf: URL(fileURLWithPath: root + arch + "/d3d11.dll"), options: .mappedIfSafe)
+        let windows: [(architecture: String, machine: UInt16)] = [
+            ("x86_64-windows", 0x8664), ("i386-windows", 0x014c)
+        ]
+        func library(_ name: String, architecture: String) -> Data? {
+            try? Data(contentsOf: URL(fileURLWithPath: root + architecture + "/" + name), options: .mappedIfSafe)
         }
-        func supports(_ key: String) -> Bool { !files.isEmpty && files.allSatisfy { $0.range(of: Data(key.utf8)) != nil } }
-        return DXMTCapabilities(frameLimit: supports("d3d11.preferredMaxFrameRate"), forceSDR: supports("dxgi.forceSDR"), handleAltTab: supports("dxgi.handleAltTab"))
+        func libraries(_ name: String) -> [Data?] {
+            windows.map { library(name, architecture: $0.architecture) }
+        }
+        func supports(_ key: String, in files: [Data?]) -> Bool {
+            let symbol = Data(key.utf8)
+            return files.allSatisfy { $0?.range(of: symbol) != nil }
+        }
+
+        let d3d11 = libraries("d3d11.dll")
+        let dxgi = libraries("dxgi.dll")
+        func supportsShaderCache() -> Bool {
+            guard supports("DXMT_SHADER_CACHE_PATH\0", in: d3d11),
+                  supports("DXMT_SHADER_CACHE\0", in: d3d11) else { return false }
+            let cacheOperations = ["CacheReader_alloc_init", "CacheReader_get", "CacheWriter_alloc_init", "CacheWriter_set"]
+            let windowsBridges = zip(windows, d3d11).allSatisfy { platform, consumer in
+                guard let consumer, isPE(consumer, machine: platform.machine),
+                      let bridge = library("winemetal.dll", architecture: platform.architecture),
+                      isPE(bridge, machine: platform.machine) else { return false }
+                return cacheOperations.allSatisfy { supports($0 + "\0", in: [bridge]) }
+            }
+            // The x86_64 Mach-O module serves both PE architectures via Wine's two call tables.
+            let machOX86_64: [UInt8] = [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0, 0, 0x01]
+            guard windowsBridges, let native = library("winemetal.so", architecture: "x86_64-unix"),
+                  native.starts(with: machOX86_64) else { return false }
+            return (cacheOperations + ["__wine_unix_call_funcs", "__wine_unix_call_wow64_funcs"])
+                .allSatisfy { supports($0 + "\0", in: [native]) }
+        }
+        return DXMTCapabilities(
+            frameLimit: supports("d3d11.preferredMaxFrameRate", in: d3d11),
+            forceSDR: supports("dxgi.forceSDR", in: dxgi),
+            handleAltTab: supports("dxgi.handleAltTab", in: d3d11),
+            metalFXSpatial: supports("DXMT_METALFX_SPATIAL_SWAPCHAIN", in: d3d11)
+                && supports("d3d11.metalSpatialUpscaleFactor", in: d3d11),
+            shaderCachePath: supportsShaderCache(),
+            logLevel: supports("DXMT_LOG_LEVEL", in: d3d11) && supports("DXMT_LOG_LEVEL", in: dxgi)
+        )
+    }
+
+    private static func isPE(_ data: Data, machine: UInt16) -> Bool {
+        guard data.count >= 0x40, data.starts(with: [0x4d, 0x5a]) else { return false }
+        let offset = data.withUnsafeBytes {
+            Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0x3c, as: UInt32.self)))
+        }
+        guard offset >= 0x40, offset <= data.count - 6 else { return false }
+        let header: [UInt8] = [0x50, 0x45, 0, 0, UInt8(truncatingIfNeeded: machine), UInt8(machine >> 8)]
+        return data[offset..<(offset + header.count)].elementsEqual(header)
     }
     public func validate(_ preset: GamePreset, renderer: String) throws {
         guard preset.hasDXMTOverrides else { return }
         guard renderer == "DXMT" else { throw HarborError.invalid("当前后端不是 DXMT。请切换后端，或清除 DXMT 专用参数。") }
-        guard (preset.frameLimit == .inherit || frameLimit), (preset.forceSDR == .inherit || forceSDR), (preset.handleAltTab == .inherit || handleAltTab) else {
+        guard (preset.frameLimit == .inherit || frameLimit),
+              (preset.forceSDR == .inherit || forceSDR),
+              (preset.handleAltTab == .inherit || handleAltTab),
+              (preset.metalFXScale == .inherit || metalFXSpatial),
+              (preset.dxmtShaderCache == .inherit || shaderCachePath),
+              (preset.dxmtLogLevel == .inherit || logLevel) else {
             throw HarborError.unavailable("此环境的 DXMT 文件未包含所选参数，未应用。不会自动升级或替换图形组件。")
         }
     }

@@ -33,7 +33,19 @@ public enum LaunchPolicy {
     }
     public static let shutdownBatch = "@echo off\r\n\"\(WrapperLayout.windowsSteamExecutable)\" -shutdown\r\n"
 
+    /// Projects settings that can be computed without a resolved cache directory.
     public static func applying(_ preset: GamePreset, to dictionary: [String: Any]) -> [String: Any] {
+        applying(preset, to: dictionary, environment: preset.runtimeEnvironment)
+    }
+
+    public static func applying(_ preset: GamePreset, to dictionary: [String: Any],
+                                shaderCacheDirectory: URL?) throws -> [String: Any] {
+        let environment = try preset.runtimeEnvironment(shaderCacheDirectory: shaderCacheDirectory)
+        return applying(preset, to: dictionary, environment: environment)
+    }
+
+    private static func applying(_ preset: GamePreset, to dictionary: [String: Any],
+                                 environment: [String: String]) -> [String: Any] {
         var result = dictionary
         if preset.renderer != .inherit {
             result["D3DMETAL"] = preset.renderer == .d3dmetal ? 1 : 0
@@ -45,17 +57,20 @@ public enum LaunchPolicy {
         }
         if let value = preset.hud.boolValue { result["METAL_HUD"] = value ? 1 : 0 }
         if let value = preset.logging.channels { result["WINEDEBUG"] = value }
-        // This key is only Harbor's session ledger; Sikarugir does not execute it.
-        // It prevents a warm Steam from silently retaining a previous game's env.
-        result["HarborSessionEnvironment"] = preset.runtimeEnvironment.isEmpty ? nil : preset.runtimeEnvironment
+        // Record the overrides dispatched to the launcher so a warm Steam cannot
+        // silently retain the previous game's environment.
+        result["HarborSessionEnvironment"] = environment.isEmpty ? nil : environment
         return result
     }
-    public static func apply(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL, busy: Bool) throws {
-        try apply(preset, container: container, backupRoot: backupRoot, busy: busy, beforeWrite: { true })
+    public static func apply(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL,
+                             busy: Bool, shaderCacheDirectory: URL? = nil) throws {
+        try apply(preset, container: container, backupRoot: backupRoot,
+                  busy: busy, shaderCacheDirectory: shaderCacheDirectory, beforeWrite: { true })
     }
 
     package static func apply(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL,
-                              busy: Bool = false, beforeWrite: () throws -> Bool) throws {
+                              busy: Bool = false, shaderCacheDirectory: URL? = nil,
+                              beforeWrite: () throws -> Bool) throws {
         if !RuntimeControl.isAuthorized(container, root: backupRoot) {
             guard !preset.modifiesRuntime else { throw HarborError.protected("未授权修改关联容器的图形配置。") }
             return
@@ -67,7 +82,7 @@ public enum LaunchPolicy {
         guard let plist = try PropertyListSerialization.propertyList(from: previous, format: nil) as? [String: Any] else { throw HarborError.invalid("运行时配置不可解析。") }
         // Inherited fields come from this container's original baseline, not the last game.
         // Only managed graphics keys change; all unrelated current settings remain intact.
-        let desired = applying(preset, to: baseline)
+        let desired = try applying(preset, to: baseline, shaderCacheDirectory: shaderCacheDirectory)
         var updated = plist
         for key in ["D3DMETAL", "DXVK", "WINEESYNC", "WINEMSYNC", "METAL_HUD", "WINEDEBUG", "HarborSessionEnvironment"] { updated[key] = desired[key] }
         guard !NSDictionary(dictionary: updated).isEqual(to: plist) else { return }

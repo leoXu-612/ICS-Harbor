@@ -31,6 +31,7 @@ public struct RuntimeInfo: Equatable, Sendable {
     public var hasSteam: Bool
     public var initialized: Bool
     public var applicationReady: Bool
+    public var usesConfiguredWineLog = false
     public static func read(_ container: ContainerRecord) -> RuntimeInfo {
         let fm = FileManager.default
         let layout = container.layout
@@ -46,7 +47,8 @@ public struct RuntimeInfo: Equatable, Sendable {
             && RuntimeControl.markerMatches(at: layout.prefix + "/.harbor-profile-ready", expected: "profile-ready-v1")
             && win32ProbeCompleted(at: layout.driveC + "/harbor-ready.txt")
             && (container.purpose != .applications || RuntimeControl.markerMatches(at: layout.driveC + "/harbor-cjk-ready.txt", expected: "harbor-cjk-v1"))
-        return RuntimeInfo(engine: version ?? "引擎尚未准备", renderer: dict.isEmpty ? "尚未配置" : RuntimeControl.rendererName(dict), hasSteam: layout.hasSteam, initialized: initialized, applicationReady: ready)
+        return RuntimeInfo(engine: version ?? "引擎尚未准备", renderer: dict.isEmpty ? "尚未配置" : RuntimeControl.rendererName(dict), hasSteam: layout.hasSteam, initialized: initialized, applicationReady: ready,
+                           usesConfiguredWineLog: (dict["Debug Mode"] as? NSNumber)?.boolValue == true)
     }
 
     private static func win32ProbeCompleted(at path: String) -> Bool {
