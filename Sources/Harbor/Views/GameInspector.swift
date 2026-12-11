@@ -148,7 +148,7 @@ struct GameInspector: View {
     }
 
     private func artwork(width: CGFloat) -> some View {
-        LocalArtwork(path: game.heroPath ?? game.coverPath)
+        LocalArtwork(path: game.heroPath ?? game.coverPath, maxPixelSize: 720)
             .frame(width: width, height: 104)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: CDSRadius.xl, style: .continuous))
