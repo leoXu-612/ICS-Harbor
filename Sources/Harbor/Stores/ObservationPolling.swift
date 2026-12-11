@@ -36,9 +36,10 @@ enum PollingPolicy {
 extension AppModel {
     func startObservationPolling() {
         polling.enabled = true
-        polling.foreground = NSApp?.isActive == true
+        polling.foreground = isVisibleAndActive
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
-                     NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                     NSApplication.didChangeOcclusionStateNotification] {
             polling.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.updateForegroundState() }
             })
@@ -49,8 +50,13 @@ extension AppModel {
         trackPollingInputs()
     }
 
+    private var isVisibleAndActive: Bool {
+        guard let app = NSApp else { return false }
+        return app.isActive && !app.isHidden && app.occlusionState.contains(.visible)
+    }
+
     private func updateForegroundState() {
-        let active = NSApp?.isActive == true && NSApp?.isHidden == false
+        let active = isVisibleAndActive
         guard polling.foreground != active else { return }
         polling.foreground = active
         schedulePoll()
