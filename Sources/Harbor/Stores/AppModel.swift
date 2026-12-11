@@ -7,14 +7,14 @@ import Observation
 @MainActor @Observable final class AppModel {
     let live = LiveObservationState()
     let polling = ObservationPolling()
+    let taskRegistry = TaskRegistry()
+    nonisolated let paths: AppPaths
     let storage: StorageMaintenance
     @ObservationIgnored var preparingCommandFiles: Set<UUID> = []
     var storageProtection: StorageMaintenance.Protection {
-        var ids = preparingCommandFiles.union(requestProcesses.keys).union(launchTargets.keys)
+        var ids = preparingCommandFiles.union(taskRegistry.protectedActivityIDs).union(launchTargets.keys)
         ids.formUnion(launchProgress.values.filter { $0.isPending || $0.isObservedRunning }.map(\.id))
-        if let activeTaskID { ids.insert(activeTaskID) }
-        let names = requestProcesses.values.compactMap { $0.arguments?.last }.map { URL(fileURLWithPath: $0).lastPathComponent }
-        return .init(taskIDs: ids, requestNames: Set(names))
+        return .init(taskIDs: ids, requestNames: taskRegistry.protectedRequestNames)
     }
     var state = AppState()
     var games: [GameRecord] = []
@@ -45,9 +45,6 @@ import Observation
         get { live.isRefreshing }
         set { live.isRefreshing = newValue }
     }
-    var activeTaskID: UUID?
-    var activeStage = ""
-    var taskProgress: Double?
     var liveCatalogProcesses: [String: [CatalogLiveProcess]] {
         get { live.liveCatalogProcesses }
         set { live.liveCatalogProcesses = newValue }
@@ -81,8 +78,6 @@ import Observation
     var lastRefreshedAt: Date?
     @ObservationIgnored private let store: StateStore
     @ObservationIgnored private var canPersist = true
-    @ObservationIgnored private var activeProcess: Process?
-    @ObservationIgnored private var requestProcesses: [UUID: Process] = [:]
     @ObservationIgnored var launchTargets: [UUID: LaunchProbeTarget] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let logger = Logger(subsystem: "local.harbor.desktop", category: "workflow")
@@ -121,6 +116,7 @@ import Observation
 
     init(store: StateStore) {
         self.store = store
+        self.paths = AppPaths(dataRoot: store.root)
         self.storage = StorageMaintenance(root: store.root)
         do { state = try store.load() }
         catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
@@ -128,7 +124,6 @@ import Observation
 
     var readyCount: Int { games.filter { $0.availability == .ready }.count }
     var offlineCount: Int { games.filter { $0.availability == .offline }.count }
-    var isWorking: Bool { activeTaskID != nil }
     func container(_ id: UUID) -> ContainerRecord? { state.containers.first { $0.id == id } }
     func preset(_ id: String) -> GamePreset { state.presets[id] ?? .init() }
 
@@ -157,16 +152,14 @@ import Observation
     func canCustomize(_ container: ContainerRecord) -> Bool {
         RuntimeControl.canCustomize(container, linkedAuthorized: runtimeAuthorized.contains(container.id))
     }
-    var maintenanceOwners: Set<UUID> = []
-
     func originalRenderer(_ container: ContainerRecord) -> String {
         baselineRenderers[container.id] ?? runtime[container.id]?.renderer ?? "待确认"
     }
     func authorizeRuntimeParameters(_ container: ContainerRecord) {
         Task {
-            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model, _ in
                 guard Panels.confirm(title: "允许管理 \(container.name) 的图形参数？", message: "会先验证并备份原始 Info.plist。仅修改图形后端、同步、HUD、日志级别及 Harbor 会话标记；不改存档、键位、插件、登录资料或启动脚本。配置只在环境停止后应用，关联身份不会改变。", action: "备份并允许") else { return }
-                let root = AppPaths.backups
+                let root = self.paths.backups
                 let renderer = try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.requireIdle(container, message: "请先正常退出这个环境中的 Steam 和其他 Windows 程序，再保存原始配置。")
                     try RuntimeControl.authorizeLinked(container, root: root, busy: false)
@@ -180,9 +173,9 @@ import Observation
     }
     func restoreRuntimeParameters(_ container: ContainerRecord) {
         Task {
-            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model, _ in
                 guard Panels.confirm(title: "恢复原始图形参数？", message: "只恢复 Harbor 管理的参数，保留其他现有配置。请先正常退出此环境中的 Windows 程序；已保存的逐游戏预设仍保留，下一次启动游戏时可能再次应用。", action: "恢复原始参数") else { return }
-                let root = AppPaths.backups
+                let root = self.paths.backups
                 try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.applyGraphics(.init(), container: container, backupRoot: root)
                 }.value
@@ -196,7 +189,7 @@ import Observation
         if !canCustomize(container) && value.modifiesRuntime { errorMessage = "请先允许并备份此环境的图形参数管理。启动行为选项无需这项授权。"; return false }
         if value.hasDXMTOverrides {
             do {
-                let baseline = try RuntimeControl.baseline(container, root: AppPaths.backups)
+                let baseline = try RuntimeControl.baseline(container, root: self.paths.backups)
                 try DXMTCapabilities.read(container).validate(value, renderer: RuntimeControl.effectiveRenderer(value, baseline: baseline))
             } catch { errorMessage = error.localizedDescription; return false }
         }
@@ -236,9 +229,9 @@ import Observation
     func createContainer(name: String, purpose: ContainerPurpose = .steam) {
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, cleaned.count <= 60 else { errorMessage = "容器名称需要 1–60 个字符。"; return }
-        guard !isWorking else { errorMessage = "请等待当前组件任务完成。"; return }
+        guard !hasGlobalTask else { errorMessage = "请等待当前任务结束。"; return }
         let id = UUID()
-        let path = AppPaths.containers.appendingPathComponent(id.uuidString).appendingPathComponent("Runtime.app").path
+        let path = self.paths.containers.appendingPathComponent(id.uuidString).appendingPathComponent("Runtime.app").path
         var record = ContainerRecord(id: id, name: cleaned, wrapperPath: path, origin: .managed)
         record.purpose = purpose
         guard editIndex({ $0.containers.append(record) }) else { return }
@@ -248,7 +241,7 @@ import Observation
     func provision(_ container: ContainerRecord, installSteam: Bool? = nil) {
         guard container.origin == .managed else { errorMessage = "不会重建关联的外部容器。"; return }
         Task {
-            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model, owner in
                 let bootstrap = try await Task.detached(priority: .userInitiated) {
                     guard let bootstrap = ShippedResource.bootstrap.url() else {
                         throw HarborError.unavailable("安装资源包缺失，请重新解压或构建 Harbor。未修改容器。")
@@ -258,27 +251,37 @@ import Observation
                 }.value
                 var env = ProcessInfo.processInfo.environment
                 env["HARBOR_APP_DIR"] = container.wrapperPath
-                env["HARBOR_CACHE_DIR"] = AppPaths.cache.path
+                env["HARBOR_CACHE_DIR"] = self.paths.cache.path
                 env["HARBOR_CONTAINER_ID"] = container.id.uuidString
                 let steam = installSteam ?? container.preparesSteam
-                model.run(title: "准备 \(container.name)", executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
+                model.run(title: "准备 \(container.name)", containerID: container.id, owner: owner, executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
             }
         }
     }
+    func canOpenSteam(_ container: ContainerRecord) -> Bool {
+        let request = steamPowerRequests[container.id]
+        return request == true || (request == nil && !isWorking(in: container.id))
+    }
+
     func openSteam(_ container: ContainerRecord) {
-        guard !isWorking(in: container.id) else { return }
+        guard self.container(container.id) == container, canOpenSteam(container) else { return }
+        if steamPowerRequests[container.id] == true {
+            pendingSteamReveal.insert(container.id)
+            return
+        }
         Task {
             let hasSteam = await Task.detached(priority: .userInitiated) { container.layout.hasSteam }.value
-            guard self.container(container.id) == container, !isWorking(in: container.id) else { return }
+            guard self.container(container.id) == container, canOpenSteam(container) else { return }
+            if steamPowerRequests[container.id] == true {
+                pendingSteamReveal.insert(container.id)
+                return
+            }
             guard hasSteam else {
                 if container.origin == .managed { provision(container, installSteam: true) }
                 else { errorMessage = "关联容器中未找到默认路径的 Steam.exe；请先在原容器中完成 Steam 安装。" }
                 return
             }
-            if steamPowerRequests[container.id] == false { return }
-            if steamPowerRequests[container.id] == true {
-                pendingSteamReveal.insert(container.id)
-            } else if steamLibraryPrewarm.phase(in: container) != nil || containerSignals[container.id]?.steamPID != nil {
+            if steamLibraryPrewarm.phase(in: container) != nil || containerSignals[container.id]?.steamPID != nil {
                 showRunningSteam(container)
             } else {
                 beginLaunch(container: container, game: nil)
@@ -289,19 +292,20 @@ import Observation
         guard let container = container(game.containerID) else { return }
         beginLaunch(container: container, game: game)
     }
-    func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, runtimeEnvironment: [String: String] = [:]) {
+    func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, owner: TaskOwner, runtimeEnvironment: [String: String] = [:]) {
         do {
-            guard !isWorking else { throw HarborError.unavailable("请等待当前任务结束。") }
-            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID)
+            guard taskRegistry.owns(owner), owner.containerID == container.id, owner.id == activityID,
+                  launchProgress[activityID]?.isPending == true else { return }
+            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID, requests: self.paths.requests)
             var environment = ProcessInfo.processInfo.environment
             environment.merge(runtimeEnvironment) { _, selected in selected }
-            run(title: "启动 \(game?.name ?? "Steam")", executable: command.executable, arguments: command.arguments, environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
+            run(title: "启动 \(game?.name ?? "Steam")", containerID: container.id, owner: owner, executable: command.executable, arguments: command.arguments, environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
         } catch { failLaunch(activityID, reason: error.localizedDescription) }
     }
     func endManagedRuntime(_ container: ContainerRecord) {
         guard container.origin == .managed else { return }
         Task {
-            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。", whilePrewarmed: true) { model in
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。", whilePrewarmed: true) { model, _ in
                 let containers = model.state.containers
                 let server = try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.managedServer(in: container, among: containers)
@@ -322,7 +326,7 @@ import Observation
     func forgetContainer(_ container: ContainerRecord) {
         let unavailable = "请先结束此容器的运行任务，再移除记录。"
         Task {
-            await withMaintenance(in: container, unavailable: unavailable) { model in
+            await withMaintenance(in: container, unavailable: unavailable) { model, _ in
                 guard Panels.confirm(title: "从 Harbor 移除 \(container.name)？", message: "只移除列表记录和 Harbor 的应用入口、游戏预设、收藏、磁盘绑定。容器文件、应用、游戏和存档全部保留；之后可重新关联。", action: "移除记录，保留文件") else { return }
                 try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.requireIdle(container, message: unavailable)
@@ -337,27 +341,35 @@ import Observation
     func bindDrive(container: ContainerRecord, letter: String, volume: MountedVolume) {
         guard canPersist else { return }
         guard let uuid = volume.uuid else { errorMessage = "无法读取卷标识，未建立自动恢复绑定。"; return }
-        guard !isWorking(in: container.id) else { errorMessage = "请先完成当前环境的任务。"; return }
-        guard Panels.confirm(title: "绑定 \(letter.uppercased()): → \(volume.name)？", message: "保存磁盘唯一标识；重连或重新打开 Harbor 时自动补回缺失的盘符。不会替换已有映射、改写 Steam 库配置或停止程序。Steam 可能需要正常退出后重开，才能重新识别这个库。", action: "建立映射") else { return }
         let binding = DriveBinding(containerID: container.id, letter: letter, volumeUUID: uuid, volumeName: volume.name)
         Task {
-            guard await applyDriveBinding(binding, target: URL(fileURLWithPath: volume.path), verifyMountedVolume: true) else { return }
+            let applied = await applyDriveBinding(binding, target: URL(fileURLWithPath: volume.path), verifyMountedVolume: true) {
+                Panels.confirm(title: "绑定 \(letter.uppercased()): → \(volume.name)？", message: "保存磁盘唯一标识；重连或重新打开 Harbor 时自动补回缺失的盘符。不会替换已有映射、改写 Steam 库配置或停止程序。Steam 可能需要正常退出后重开，才能重新识别这个库。", action: "建立映射")
+            }
+            guard applied else { return }
             notice = "盘符已映射。是否登记为 Steam 游戏库，需要在 Wine Steam 内确认。"
             showBind = false
             await refresh()
         }
     }
 
-    func applyDriveBinding(_ binding: DriveBinding, target: URL, verifyMountedVolume: Bool = false) async -> Bool {
-        guard canPersist, let container = container(binding.containerID),
-              reserveMaintenance(in: container, whilePrewarmed: true) else { return false }
-        defer { maintenanceOwners.remove(container.id) }
+    func applyDriveBinding(_ binding: DriveBinding, target: URL, verifyMountedVolume: Bool = false,
+                           confirm: (() -> Bool)? = nil) async -> Bool {
+        guard canPersist, let container = container(binding.containerID) else { return false }
+        guard let owner = reserveMaintenance(in: container, whilePrewarmed: true, title: "建立盘符绑定") else {
+            errorMessage = "请先完成当前环境的任务。"
+            return false
+        }
+        defer { taskRegistry.release(owner) }
+        guard confirm?() != false else { return false }
         do {
             try await Task.detached(priority: .userInitiated) {
                 if verifyMountedVolume, DriveMapper.target(for: binding, volumes: VolumeScanner.mounted())?.path != target.standardizedFileURL.path {
                     throw HarborError.unavailable("磁盘挂载位置已改变，请重新选择磁盘。")
                 }
-                try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true)
+                try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true) {
+                    try RuntimeMaintenance.requireIdle(container, message: "请先退出此环境中的程序，再绑定盘符。")
+                }
             }.value
         } catch { errorMessage = error.localizedDescription; return false }
 
@@ -377,7 +389,7 @@ import Observation
         guard let container = container(binding.containerID), state.bindings.contains(binding) else { return }
         let unavailable = "请先正常退出此环境中的 Steam 和其他 Windows 程序。"
         Task {
-            await withMaintenance(in: container, unavailable: unavailable) { model in
+            await withMaintenance(in: container, unavailable: unavailable) { model, _ in
                 let target = await Task.detached(priority: .userInitiated) {
                     DriveMapper.target(for: binding, volumes: VolumeScanner.mounted())
                 }.value
@@ -400,60 +412,74 @@ import Observation
         }
     }
 
-    func run(title: String, executable: String, arguments: [String], environment: [String:String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) {
-        guard !isWorking else { errorMessage = "请等待当前任务结束。"; return }
-        let cacheUse: StorageMaintenance.CacheUse?
-        do { cacheUse = environment?["HARBOR_CACHE_DIR"] == nil ? nil : try storage.acquireCacheUse() }
-        catch { errorMessage = error.localizedDescription; return }
+    @discardableResult
+    func run(title: String, containerID: UUID?, owner: TaskOwner? = nil, executable: String, arguments: [String],
+             environment: [String: String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) -> Bool {
+        guard let work = owner ?? reserveTask(in: containerID, title: title),
+              work.containerID == containerID, taskRegistry.owns(work) else {
+            errorMessage = "请等待当前环境任务结束。"
+            return false
+        }
+        defer { if owner == nil { taskRegistry.release(work) } }
+        guard taskRegistry.canSpawn(for: work, activityID: activityID) else {
+            errorMessage = "此环境已有子任务。"
+            return false
+        }
+
         let id = state.beginTaskActivity(title: title, reusing: activityID)
-        activeTaskID = id; activeStage = title; taskProgress = nil; save()
-        let process = Process(); let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
-        process.environment = environment; process.standardOutput = pipe; process.standardError = pipe
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.environment = environment
         var requestOutput: FileHandle?
-        if requested {
-            do {
-                try FileManager.default.createDirectory(at: AppPaths.root.appendingPathComponent("Logs"), withIntermediateDirectories: true)
-                let log = AppPaths.root.appendingPathComponent("Logs/\(id.uuidString).log")
+        defer { try? requestOutput?.close() }
+
+        do {
+            // Normal launches may leave the wrapper process alive after a window
+            // appears. LaunchProgress owns the pending lock for those requests.
+            let locksScope = !requested || owner == nil || launchProgress[id]?.isInstaller == true
+            guard taskRegistry.attach(process, activityID: id, title: title, locksScope: locksScope, to: work) else {
+                throw HarborError.unavailable("此环境已有子任务。")
+            }
+            save()
+            let cacheUse = environment?["HARBOR_CACHE_DIR"] == nil ? nil : try storage.acquireCacheUse()
+            if requested {
+                let logs = store.root.appendingPathComponent("Logs")
+                try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+                let log = logs.appendingPathComponent("\(id.uuidString).log")
                 FileManager.default.createFile(atPath: log.path, contents: nil)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
                 requestOutput = try FileHandle(forWritingTo: log)
-                process.standardOutput = requestOutput; process.standardError = requestOutput
-            } catch {
-                activeTaskID = nil; activeStage = ""; errorMessage = error.localizedDescription
-                recordTaskFailure(id, reason: error.localizedDescription)
-                if activityID != nil { failLaunch(id, reason: error.localizedDescription) }
-                save(); return
+                process.standardOutput = requestOutput
+                process.standardError = requestOutput
+            } else {
+                process.standardOutput = pipe
+                process.standardError = pipe
+                pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                    let data = handle.availableData
+                    guard !data.isEmpty else { handle.readabilityHandler = nil; return }
+                    let text = LogRedactor.redact(String(decoding: data, as: UTF8.self))
+                    Task { @MainActor in self?.appendLog(text, id: id, owner: work) }
+                }
             }
-        }
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { handle.readabilityHandler = nil; return }
-            let text = LogRedactor.redact(String(decoding: data, as: UTF8.self))
-            Task { @MainActor in self?.appendLog(text, id: id) }
-        }
-        process.terminationHandler = { [weak self, cacheUse] stopped in
-            withExtendedLifetime(cacheUse) {}
-            Task { @MainActor in
-                guard let self else { return }
-                let status = stopped.terminationStatus
-                self.recordProcessExit(status, id: id, usesExistingActivity: activityID != nil,
-                                       requested: requested, success: success)
-                self.requestProcesses.removeValue(forKey: id)
-                if self.activeTaskID == id { self.activeProcess = nil; self.activeTaskID = nil; self.activeStage = ""; self.taskProgress = nil }
-                self.save(); await self.refresh()
-                self.logger.info("Task completed with exit \(status)")
+            process.terminationHandler = { [weak self, cacheUse] stopped in
+                withExtendedLifetime(cacheUse) {}
+                Task { @MainActor in
+                    guard let self, self.taskRegistry.detach(stopped, activityID: id, from: work) else { return }
+                    let status = stopped.terminationStatus
+                    self.recordProcessExit(status, id: id, usesExistingActivity: activityID != nil,
+                                           requested: requested, success: success)
+                    self.save()
+                    await self.refresh()
+                    self.logger.info("Task completed with exit \(status)")
+                }
             }
-        }
-        do {
-            activeProcess = process; try process.run(); try? requestOutput?.close(); logger.info("Task started: \(title, privacy: .public)")
+            try process.run()
+            logger.info("Task started: \(title, privacy: .public)")
             if requested {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                requestProcesses[id] = process
                 if let index = state.activity.firstIndex(where: { $0.id == id }) {
                     state.activity[index].markRequestSubmitted()
                 }
-                activeTaskID = nil; activeProcess = nil; activeStage = ""
                 if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == id }) { state.activity[index].detail = success } }
                 if let entry = launchProgress[id]?.catalogID {
                     editIndex { state in
@@ -465,12 +491,16 @@ import Observation
                 }
                 Task { await self.syncObservations() }
             }
-        }
-        catch {
-            pipe.fileHandleForReading.readabilityHandler = nil; try? requestOutput?.close()
+            return true
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
+            _ = taskRegistry.detach(process, activityID: id, from: work)
+            errorMessage = error.localizedDescription
             recordTaskFailure(id, reason: error.localizedDescription)
-            activeTaskID = nil; activeProcess = nil; errorMessage = error.localizedDescription; save()
             if activityID != nil { failLaunch(id, reason: error.localizedDescription) }
+            save()
+            return false
         }
     }
 
@@ -495,16 +525,22 @@ import Observation
         state.activity[index].detail = reason
     }
 
-    private func appendLog(_ text: String, id: UUID) {
+    private func appendLog(_ text: String, id: UUID, owner: TaskOwner) {
         guard let index = state.activity.firstIndex(where: { $0.id == id }) else { return }
         state.activity[index].log = String((state.activity[index].log + text).suffix(24_000))
-        if text.contains("下载官方文件") { taskProgress = nil }
+        guard var presentation = taskRegistry.presentation(for: id) else { return }
+        if text.contains("下载官方文件") { presentation.progress = nil }
         if let pattern = try? NSRegularExpression(pattern: #"(\d{1,3}(?:\.\d+)?)%"#),
            let match = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).last,
            let range = Range(match.range(at: 1), in: text), let percent = Double(text[range]), percent <= 100 {
-            taskProgress = percent / 100
-            activeStage = String(format: "正在下载当前组件 · %.1f%%", percent)
-        } else if let last = text.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), last.count < 160, !last.contains("###") { activeStage = last; taskProgress = nil }
+            presentation.progress = percent / 100
+            presentation.stage = String(format: "正在下载当前组件 · %.1f%%", percent)
+        } else if let last = text.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+                  last.count < 160, !last.contains("###") {
+            presentation.stage = last
+            presentation.progress = nil
+        }
+        taskRegistry.updatePresentation(presentation, for: id, owner: owner)
     }
     func exportDiagnostics() {
         let version = AppPaths.version

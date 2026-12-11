@@ -10,7 +10,6 @@ extension AppModel {
         let clientOn = containerSignals[c.id]?.steamPID != nil
         if steamPowerRequests[c.id] != nil || containerSignals[c.id] == nil || isWorking(in: c.id) { return true }
         if !clientOn && steamLibraryPrewarm.phase(in: c) != nil { return true }
-        if let launch = pendingLaunch(in: c.id), !launch.isSteamClient || !clientOn { return true }
         return !clientOn && (runtime[c.id]?.hasSteam != true || hasLibraryConflict(c))
     }
 
@@ -21,43 +20,39 @@ extension AppModel {
             requestSteamExit(c, displayedPID: pid)
             return
         }
+        guard let owner = reserveTask(in: c.id, title: "启动 Steam · " + c.name) else { return }
         steamPowerRequests[c.id] = on
         let bindings = state.bindings.filter { $0.containerID == c.id }
         Task {
-            defer {
-                steamPowerRequests.removeValue(forKey: c.id)
-                if pendingSteamReveal.remove(c.id) != nil,
-                   steamLibraryPrewarm.phase(in: c) != nil || containerSignals[c.id]?.steamPID != nil {
-                    showRunningSteam(c)
-                }
-            }
+            var handedToPrewarm = false
+            defer { if !handedToPrewarm { finishSteamPowerStart(in: c, owner: owner) } }
             var sent: UUID?
             do {
                 let containers = state.containers
                 let initial = try await Task.detached(priority: .userInitiated) {
                     try LaunchProbe.steamClients(in: c, containers: containers)
                 }.value
-                guard container(c.id)?.wrapperPath == c.wrapperPath, !isWorking else { return }
-                if pendingLaunch(in: c.id) != nil { return }
+                guard container(c.id) == c, taskRegistry.owns(owner) else { return }
                 guard initial.isEmpty else {
                     recordSteamPresence(initial, in: c.id)
                     notice = "Steam 状态已改变，已更新开关。"
                     return
                 }
-                let backups = AppPaths.backups
+                let backups = self.paths.backups
                 try await Task.detached(priority: .utility) {
                     try Self.prepareSteamLaunch(c, game: nil, preset: GamePreset(), backupRoot: backups,
                                                 bindings: bindings, prewarming: silently)
                 }.value
-                guard !isWorking, container(c.id)?.wrapperPath == c.wrapperPath else { return }
+                guard container(c.id) == c, taskRegistry.owns(owner) else { return }
                 if silently {
                     let confirmed = await Task.detached(priority: .userInitiated) {
                         SteamExitProbe.clients(in: [c], containers: containers, sampledAt: Date())[c.id]
                     }.value
-                    guard state.containers == containers, !isWorking, pendingLaunch(in: c.id) == nil else { return }
+                    guard state.containers == containers, taskRegistry.owns(owner) else { return }
                     switch confirmed {
                     case .absent:
-                        try await startSteamLibraryPrewarm(in: c)
+                        try await startSteamLibraryPrewarm(in: c, owner: owner)
+                        handedToPrewarm = true
                     case .running(let client):
                         recordSteamPresence([client.pid], in: c.id)
                     default:
@@ -65,7 +60,7 @@ extension AppModel {
                     }
                     return
                 }
-                let requestID = try dispatchSteamStart(in: c)
+                guard let requestID = try dispatchSteamStart(in: c, owner: owner) else { return }
                 sent = requestID
                 let sentAt = Date()
                 let deadline = ContinuousClock.now + .seconds(60)
@@ -102,37 +97,56 @@ extension AppModel {
         if containerSignals[id] != signal { containerSignals[id] = signal }
     }
 
-    private func startSteamLibraryPrewarm(in c: ContainerRecord) async throws {
-        let title = "预热 Steam 游戏库 · " + c.name
-        let request = ActivityRecord(title: title, detail: SteamLibraryPrewarm.Phase.starting.title, state: .requested)
-        try await steamLibraryPrewarm.start(in: c) { [weak self] phase in
-            guard let self, let index = self.state.activity.firstIndex(where: { $0.id == request.id }),
-                  self.state.activity[index].state == .requested else { return }
-            if phase.hasLibrary || !phase.isActive {
-                self.finishSteamRequest(request.id, succeeded: phase.hasLibrary, message: phase.title)
-            }
+    private func finishSteamPowerStart(in c: ContainerRecord, owner: TaskOwner, revealPrewarm: Bool = true) {
+        guard taskRegistry.owns(owner) else { return }
+        steamPowerRequests.removeValue(forKey: c.id)
+        taskRegistry.release(owner)
+        if pendingSteamReveal.remove(c.id) != nil,
+           (revealPrewarm && steamLibraryPrewarm.phase(in: c) != nil) || containerSignals[c.id]?.steamPID != nil {
+            showRunningSteam(c)
         }
+    }
+
+    private func startSteamLibraryPrewarm(in c: ContainerRecord, owner: TaskOwner) async throws {
+        let title = "预热 Steam 游戏库 · " + c.name
+        var request = ActivityRecord(title: title, detail: SteamLibraryPrewarm.Phase.starting.title, state: .requested)
+        request.id = owner.id
         state.prependActivity(request)
         save()
+        do {
+            try await steamLibraryPrewarm.start(in: c) { [weak self] phase in
+                guard let self, phase.hasLibrary || !phase.isActive, self.taskRegistry.owns(owner) else { return }
+                self.finishSteamRequest(owner.id, succeeded: phase.hasLibrary, message: phase.title)
+                self.finishSteamPowerStart(in: c, owner: owner, revealPrewarm: phase.hasLibrary)
+            }
+        } catch {
+            finishSteamRequest(request.id, succeeded: false, message: error.localizedDescription)
+            throw error
+        }
         Task { await syncObservations() }
     }
 
-    private func dispatchSteamStart(in c: ContainerRecord) throws -> UUID {
+    private func dispatchSteamStart(in c: ContainerRecord, owner: TaskOwner) throws -> UUID? {
         let request = ActivityRecord(title: "启动 Steam · " + c.name,
                                      detail: "等待客户端响应", state: .requested)
-        let command = try SteamClientCommand.command(.open, in: c, requestID: request.id)
+        let command = try SteamClientCommand.command(.open, in: c, requestID: request.id, requests: self.paths.requests)
         state.prependActivity(request)
-        run(title: request.title, executable: command.executable, arguments: command.arguments,
-            success: request.detail, requested: true, activityID: request.id)
+        guard run(title: request.title, containerID: c.id, owner: owner, executable: command.executable,
+                  arguments: command.arguments, success: request.detail, requested: true, activityID: request.id) else { return nil }
         return request.id
     }
 
     func showRunningSteam(_ c: ContainerRecord) {
-        guard container(c.id) == c, !isWorking(in: c.id), steamPowerRequests[c.id] == nil, revealingSteam.insert(c.id).inserted else { return }
+        guard container(c.id) == c, let owner = reserveTask(in: c.id, title: "显示 Steam · " + c.name) else { return }
+        revealingSteam.insert(c.id)
         let containers = state.containers, fileID = UUID()
         preparingCommandFiles.insert(fileID)
         Task {
-            defer { preparingCommandFiles.remove(fileID); revealingSteam.remove(c.id) }
+            defer {
+                preparingCommandFiles.remove(fileID)
+                revealingSteam.remove(c.id)
+                taskRegistry.release(owner)
+            }
             if let result = await steamLibraryPrewarm.reveal(in: c) {
                 notice = result.title
                 return
@@ -143,10 +157,10 @@ extension AppModel {
                     guard case .running(let client) = observation else {
                         throw HarborError.unavailable("Steam 状态已改变，请刷新会话。")
                     }
-                    return try SteamExitProbe.clientCommand(in: c, client: client, action: .showLibrary, requestID: fileID)
+                    return try SteamExitProbe.clientCommand(in: c, client: client, action: .showLibrary, requestID: fileID, requests: self.paths.requests)
                 }.value
-                guard state.containers == containers, !isWorking, steamPowerRequests[c.id] == nil else { return }
-                run(title: "显示 Steam · " + c.name, executable: command.executable, arguments: command.arguments,
+                guard state.containers == containers, taskRegistry.owns(owner) else { return }
+                run(title: "显示 Steam · " + c.name, containerID: c.id, owner: owner, executable: command.executable, arguments: command.arguments,
                     success: "已请求显示 Steam 游戏库。", requested: true)
             } catch { errorMessage = error.localizedDescription }
         }

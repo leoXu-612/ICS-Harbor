@@ -100,7 +100,7 @@ struct BindDriveView: View {
                     }
                 }
                 .cdsButton(.primary, size: .md)
-                .disabled((fixedContainer == nil && selectedContainer == nil) || volumeID.isEmpty || model.isWorking)
+                .disabled(volumeID.isEmpty || (fixedContainer?.id ?? selectedContainer).map { model.isWorking(in: $0) } != false)
             }
         }
         .padding(CDSSpacing.section)

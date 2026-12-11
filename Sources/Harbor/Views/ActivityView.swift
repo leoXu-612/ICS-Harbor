@@ -78,13 +78,13 @@ struct ActivityView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if task.state == .running {
-                        if let progress = model.taskProgress {
+                    if task.state == .running, let presentation = model.taskRegistry.presentation(for: task.id) {
+                        if let progress = presentation.progress {
                             CDSProgressBar(fraction: progress)
                         } else {
                             ProgressView().controlSize(.small).tint(CDSColor.marine)
                         }
-                        Text(model.activeStage)
+                        Text(presentation.stage)
                             .cdsType(10.5)
                             .foregroundStyle(CDSColor.textMuted)
                             .lineLimit(2)

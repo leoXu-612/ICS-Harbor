@@ -51,12 +51,6 @@ enum LaunchProbe {
         }
         return command.replacingOccurrences(of: "/", with: "\\").lowercased() == WrapperLayout.windowsSteamExecutable.lowercased()
     }
-    static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
-        let entries = ProcessProbe.entries()
-        let windows = NativeWindowEvidence.ownerPIDs(in: .largeOnScreen)
-        return sample(targets, entries: entries, windows: windows)
-    }
-
     static func sample(_ targets: [UUID: LaunchProbeTarget], snapshot: NativeObservationSnapshot) -> [UUID: LaunchEvidence] {
         sample(targets, entries: snapshot.entries, windows: snapshot.largeOnScreenWindowPIDs)
     }

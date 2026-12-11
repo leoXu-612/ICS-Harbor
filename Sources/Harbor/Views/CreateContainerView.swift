@@ -71,7 +71,7 @@ struct CreateContainerView: View {
                 Button("取消") { dismiss() }.cdsButton(.ghost, size: .md)
                 Button("下载并创建") { model.createContainer(name: name, purpose: purpose) }
                     .cdsButton(.primary, size: .md)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || model.isWorking)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || model.hasGlobalTask)
             }
         }
         .padding(CDSSpacing.section)

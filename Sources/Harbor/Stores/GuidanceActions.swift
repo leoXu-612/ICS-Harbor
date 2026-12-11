@@ -2,8 +2,9 @@ import HarborCore
 
 extension AppModel {
     var applicationGuidance: ApplicationGuidance {
-        let pending = Set(launchProgress.values.filter(\.isPending).map(\.containerID))
-        return ApplicationGuidance.next(containers: state.containers, initialized: runtime.mapValues(\.applicationReady), busy: busy.union(pending), isWorking: isWorking)
+        let working = Set(state.containers.lazy.filter { self.isWorking(in: $0.id) }.map(\.id))
+        return ApplicationGuidance.next(containers: state.containers, initialized: runtime.mapValues(\.applicationReady),
+                                        busy: busy.union(working), isWorking: hasGlobalTask)
     }
     func presentCreate(_ purpose: ContainerPurpose = .applications) { creationPurpose = purpose; showCreate = true }
     func guideApplicationSetup() {

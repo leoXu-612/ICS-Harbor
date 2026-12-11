@@ -1,6 +1,7 @@
 import Foundation
 
-enum AppPaths {
+struct AppPaths: Sendable {
+    let dataRoot: URL
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版" }
     static var root: URL {
         let arguments = ProcessInfo.processInfo.arguments
@@ -9,10 +10,10 @@ enum AppPaths {
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Harbor")
     }
-    static var containers: URL { root.appendingPathComponent("Containers") }
-    static var cache: URL { root.appendingPathComponent("Cache") }
-    static var requests: URL { root.appendingPathComponent("LaunchRequests") }
-    static var backups: URL { root.appendingPathComponent("ConfigurationBackups") }
+    var containers: URL { dataRoot.appendingPathComponent("Containers") }
+    var cache: URL { dataRoot.appendingPathComponent("Cache") }
+    var requests: URL { dataRoot.appendingPathComponent("LaunchRequests") }
+    var backups: URL { dataRoot.appendingPathComponent("ConfigurationBackups") }
 }
 
 enum ShippedResource: String, CaseIterable {

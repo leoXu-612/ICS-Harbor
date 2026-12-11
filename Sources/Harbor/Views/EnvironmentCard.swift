@@ -12,7 +12,7 @@ struct EnvironmentCard: View {
     private var occupied: Bool {
         model.busy.contains(container.id) || signal?.runtimeRunning == true || signal?.steamPID != nil || signal?.gamePID != nil
     }
-    private var canMaintain: Bool { info != nil && !occupied && pending == nil && !model.isWorking }
+    private var canMaintain: Bool { info != nil && !occupied && !model.isWorking(in: container.id) }
     private var prepared: Bool {
         container.origin == .managed ? info?.applicationReady == true : info?.initialized == true
     }
@@ -153,7 +153,7 @@ struct EnvironmentCard: View {
                     Divider()
                     if container.origin == .managed {
                         Button("强制结束此环境…", role: .destructive) { model.endManagedRuntime(container) }
-                            .disabled(!occupied || model.isWorking || pending != nil)
+                            .disabled(!occupied || model.isWorking(in: container.id))
                     }
                     Button("移除记录，保留文件…", role: .destructive) { model.forgetContainer(container) }
                         .disabled(!canMaintain)

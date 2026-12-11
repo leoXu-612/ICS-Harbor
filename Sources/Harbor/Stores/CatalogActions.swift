@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import HarborCore
 
 enum CatalogQuickAction: Equatable {
@@ -15,6 +16,25 @@ enum CatalogQuickAction: Equatable {
     var enabled: Bool { self == .launch || self == .close }
 }
 
+struct CatalogLaunchAdmission: Sendable {
+    let key: String
+    let games: [GameRecord]
+    let applications: [WindowsApplication]
+    let containers: [ContainerRecord]
+
+    func requireAbsent(in snapshot: NativeObservationSnapshot) throws {
+        let current = CatalogProcessProbe.snapshot(games: games, applications: applications,
+                                                   containers: containers, snapshot: snapshot)
+        try Self.requireAbsent(current[key])
+    }
+
+    static func requireAbsent(_ matches: [CatalogLiveProcess]?, evidence: LaunchEvidence? = nil) throws {
+        guard matches == nil, evidence?.gamePID == nil else {
+            throw HarborError.unavailable("运行状态已改变，请查看条目的当前操作。")
+        }
+    }
+}
+
 extension AppModel {
     func quickAction(for record: CatalogRecord) -> CatalogQuickAction {
         if let request = catalogRequests[record.id.catalogKey] { return request }
@@ -23,12 +43,6 @@ extension AppModel {
 
     private func availableAction(_ record: CatalogRecord) -> CatalogQuickAction {
         guard let container = container(record.containerID) else { return .unavailable("运行环境不存在") }
-        if isWorking(in: container.id) { return .unavailable("请等待当前环境任务完成") }
-        guard catalogSnapshotReady else { return .unavailable("正在确认运行状态，请稍后刷新") }
-        if let running = liveCatalogProcesses[record.id.catalogKey] {
-            guard running.count == 1 else { return .unavailable("无法唯一确认目标，请从程序窗口退出") }
-            return .close
-        }
         if let pending = pendingLaunch(in: container.id) {
             switch record {
             case .steam(let game) where pending.appID == game.appID: return .starting
@@ -36,6 +50,13 @@ extension AppModel {
             default: return .unavailable("同一环境正在启动其他程序")
             }
         }
+        guard catalogSnapshotReady else { return .unavailable("正在确认运行状态，请稍后刷新") }
+        if let running = liveCatalogProcesses[record.id.catalogKey] {
+            guard !isWorking(in: container.id) else { return .unavailable("请等待当前环境任务完成") }
+            guard running.count == 1 else { return .unavailable("无法唯一确认目标，请从程序窗口退出") }
+            return .close
+        }
+        if isWorking(in: container.id) { return .unavailable("请等待当前环境任务完成") }
         if runtime[container.id]?.initialized == false { return .unavailable("请先在运行环境中完成准备") }
         if case .steam(let game) = record {
             if steamPowerRequests[container.id] != nil { return .unavailable("Steam 状态切换中") }
@@ -65,43 +86,67 @@ extension AppModel {
         }
     }
 
-    private func stillRegistered(_ record: CatalogRecord) -> Bool {
+    func stillRegistered(_ record: CatalogRecord) -> Bool {
         switch record {
         case .local(let app): return applications.contains(app)
-        case .steam(let game): return games.contains { $0.id == game.id && $0.windowsGamePath == game.windowsGamePath }
+        case .steam(let game):
+            return games.contains {
+                $0.id == game.id && $0.libraryWindowsPath == game.libraryWindowsPath
+                    && $0.installDirectory == game.installDirectory && $0.availability == game.availability
+            }
         }
     }
 
     func performQuickAction(_ record: CatalogRecord) {
-        let intent = quickAction(for: record), key = record.id.catalogKey
-        guard intent.enabled, let container = container(record.containerID) else { return }
-        let original = liveCatalogProcesses[key]?.first
-        if intent == .close { maintenanceOwners.insert(container.id) }
-        catalogRequests[key] = intent == .launch ? .starting : .closing
+        guard quickAction(for: record) == .launch, stillRegistered(record),
+              let container = container(record.containerID) else { return }
+        let admission = CatalogLaunchAdmission(key: record.id.catalogKey, games: games,
+                                               applications: applications, containers: state.containers)
+        switch record {
+        case .steam(let game): beginLaunch(container: container, game: game, catalogAdmission: admission)
+        case .local(let app): launchApplication(app, catalogAdmission: admission)
+        }
+    }
+
+    func focusCatalogRecord(_ record: CatalogRecord, expected: CatalogLiveProcess) async -> Bool {
+        guard expected.hasWindow, stillRegistered(record), let container = container(record.containerID) else { return false }
+        let key = record.id.catalogKey, games = games, apps = applications, containers = state.containers
+        let pid = expected.hostPID
+        let verified = await Task.detached(priority: .userInitiated) { () -> RuntimeMaintenance.ProcessIdentity? in
+            guard let snapshot = try? NativeObservationSnapshot.capture(),
+                  snapshot.allWindowPIDs.contains(pid),
+                  let identity = RuntimeMaintenance.ProcessIdentity.read(pid, before: snapshot.sampledAt) else { return nil }
+            let current = CatalogProcessProbe.snapshot(games: games, applications: apps,
+                                                       containers: containers, snapshot: snapshot)
+            guard let matches = current[key], matches.count == 1, let target = matches.first, target.hasWindow,
+                  target.hostPID == pid, target.startedAt == expected.startedAt, target.executable == expected.executable,
+                  LaunchProbe.canActivate(pid, container: container, containers: containers, resolvedExecutablePath: { _ in identity.executable }),
+                  RuntimeMaintenance.ProcessIdentity.read(pid, before: Date()) == identity else { return nil }
+            return identity
+        }.value
+        guard !Task.isCancelled, let verified, state.containers == containers, stillRegistered(record),
+              let app = NSRunningApplication(processIdentifier: pid),
+              RuntimeMaintenance.ProcessIdentity.read(pid, before: Date()) == verified else { return false }
+        return app.activate(options: [.activateAllWindows])
+    }
+
+    func closeCatalogRecord(_ record: CatalogRecord, expected: CatalogLiveProcess) {
+        guard quickAction(for: record) == .close, stillRegistered(record),
+              let container = container(record.containerID),
+              let owner = reserveTask(in: container.id, title: "关闭 " + record.name) else { return }
+        let key = record.id.catalogKey
+        catalogRequests[key] = .closing
         Task {
             defer {
                 catalogRequests.removeValue(forKey: key)
-                if intent == .close { maintenanceOwners.remove(container.id) }
+                taskRegistry.release(owner)
             }
             do {
-                // Recheck at click time. A stale Start must never turn into Close,
-                // and a stale Close must never apply to a replacement process.
                 let current = try await scanCatalogActions()
-                guard stillRegistered(record), self.container(container.id) == container,
-                      intent == .close || !isWorking(in: container.id) else { return }
-                if intent == .launch {
-                    guard current[key] == nil, availableAction(record) == .launch else {
-                        notice = "运行状态已改变，请查看条目的当前操作。"; return
-                    }
-                    switch record {
-                    case .steam(let game): launchGame(game)
-                    case .local(let app): launchApplication(app)
-                    }
-                    return
-                }
-                guard let original, let matches = current[key], matches.count == 1,
-                      let target = matches.first, target.hostPID == original.hostPID,
-                      target.startedAt == original.startedAt, target.executable == original.executable else {
+                guard stillRegistered(record), self.container(container.id) == container else { return }
+                guard let matches = current[key], matches.count == 1,
+                      let target = matches.first, target.hostPID == expected.hostPID,
+                      target.startedAt == expected.startedAt, target.executable == expected.executable else {
                     notice = "目标进程已改变，未发送关闭请求。"; return
                 }
                 try await CatalogWindowCloser.request(container: container, executable: target.executable, hostPID: target.hostPID, expectedStartedAt: target.startedAt)

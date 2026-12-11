@@ -28,78 +28,97 @@ extension AppModel {
     func applicationProgress(_ app: WindowsApplication) -> LaunchProgress? {
         launchProgress.values.filter { $0.applicationID == app.id }.max { $0.startedAt < $1.startedAt }
     }
-    func launchApplication(_ app: WindowsApplication) {
+    func launchApplication(_ app: WindowsApplication, catalogAdmission: CatalogLaunchAdmission? = nil) {
         guard let container = container(app.containerID) else { return }
-        beginStandalone(container: container, app: app, installerURL: nil)
+        beginStandalone(container: container, app: app, installerURL: nil, catalogAdmission: catalogAdmission)
     }
     func installApplication(_ url: URL, container: ContainerRecord) {
         beginStandalone(container: container, app: nil, installerURL: url)
     }
-    private func beginStandalone(container: ContainerRecord, app: WindowsApplication?, installerURL: URL?) {
-        guard !isWorking(in: container.id), self.container(container.id) == container, steamPowerRequests[container.id] == nil else { errorMessage = "请等待组件准备任务完成。"; return }
+    private func beginStandalone(container: ContainerRecord, app: WindowsApplication?, installerURL: URL?,
+                                 catalogAdmission: CatalogLaunchAdmission? = nil) {
+        guard self.container(container.id) == container else { return }
         if let pending = pendingLaunch(in: container.id) { presentProgress(pending.id); return }
         let installing = installerURL != nil
-        let file = installerURL ?? URL(fileURLWithPath: app!.executablePath)
+        let catalogRecord = app.map(CatalogRecord.local)
+        guard let file = installerURL ?? app.map({ URL(fileURLWithPath: $0.executablePath) }),
+              catalogRecord.map(stillRegistered) != false else { return }
         let record = ActivityRecord(title: (installing ? "安装 · " : "启动 · ") + (app?.name ?? file.lastPathComponent), detail: "正在检查文件与运行环境", state: .requested)
+        guard let owner = reserveTask(in: container.id, id: record.id, title: record.title) else {
+            errorMessage = "请等待组件准备任务完成。"; return
+        }
         var progress = LaunchProgress(id: record.id, containerID: container.id, appID: nil, title: app?.name ?? file.lastPathComponent)
         progress.standalone = true; progress.installer = installing; progress.applicationID = app?.id
         registerLaunch(progress, for: record, showProgress: true)
         save()
-        let requests = AppPaths.requests, backups = AppPaths.backups
-        maintenanceOwners.insert(container.id)
+        let requests = self.paths.requests, backups = self.paths.backups
+        let startedAt = progress.startedAt
+        let result = requests.appendingPathComponent(record.id.uuidString + ".exit")
         Task {
-            let plan = await Task.detached(priority: .userInitiated) { () -> Result<(URL, URL, String), Error> in
-                do {
+            defer { taskRegistry.release(owner) }
+            @MainActor func checkRequest() throws {
+                guard self.launchRequestIsCurrent(owner, container: container, record: catalogRecord, admission: catalogAdmission) else {
+                    throw HarborError.unavailable("启动目标或运行环境已改变，请重新选择。")
+                }
+            }
+            do {
+                let (executable, working, probeTarget, evidence) = try await Task.detached(priority: .userInitiated) {
+                    () -> (String, String, LaunchProbeTarget, LaunchEvidence?) in
                     try LaunchPolicy.validateStandaloneRuntime(container, installing: installing)
                     if installing {
                         guard RuntimeControl.hasManagedOwnership(container) else {
                             throw HarborError.protected("安装新软件请使用 Harbor 托管环境，避免改动关联游戏容器。已安装的 EXE 可以只导入启动入口。")
                         }
-                        try WindowsCommand.validateFile(file, installer: true)
-                    } else if let app { try WindowsCommand.validate(app, container: container) }
+                    } else if let app {
+                        guard app.containerID == container.id, !app.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw HarborError.invalid("应用名称或所属环境无效。")
+                        }
+                        var directory: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: app.workingDirectory, isDirectory: &directory), directory.boolValue else {
+                            throw HarborError.unavailable("工作目录不存在或磁盘未连接。")
+                        }
+                    }
+                    try WindowsCommand.validateFile(file, installer: installing)
                     let executable = try WindowsCommand.windowsPath(file, container: container)
                     guard executable.lowercased() != WrapperLayout.windowsSteamExecutable.lowercased() else { throw HarborError.invalid("Steam 请从「来源 → Steam → 接入设置」启动，以保留游戏库冲突检查和连接状态。") }
                     let working = try WindowsCommand.windowsPath(URL(fileURLWithPath: app?.workingDirectory ?? file.deletingLastPathComponent().path), container: container)
+                    let process = installing && file.pathExtension.lowercased() == "msi" ? #"C:\windows\system32\msiexec.exe"# : executable
+                    let target = LaunchProbeTarget(container: container, game: nil, since: startedAt, executable: process)
+                    if installing { return (executable, working, target, nil) }
+                    let evidence = try Self.observeLaunch(target, id: record.id, admission: catalogAdmission)
+                    return (executable, working, target, evidence)
+                }.value
+                try checkRequest()
+                self.launchProgress[record.id]?.checkedFiles(at: Date())
+                if let evidence, evidence.gamePID != nil {
+                    self.launchTargets[record.id] = probeTarget
+                    self.launchProgress[record.id]?.observe(evidence, at: Date())
+                    self.saveLaunchSnapshot(record.id)
+                    self.focusLaunch(record.id)
+                    return
+                }
+                let launcher = try await Task.detached(priority: .userInitiated) {
                     try FileManager.default.createDirectory(at: requests, withIntermediateDirectories: true)
                     let script = requests.appendingPathComponent(record.id.uuidString + ".cmd")
-                    let result = requests.appendingPathComponent(record.id.uuidString + ".exit")
                     let resultPath = try WindowsCommand.windowsPath(result, container: container)
                     let text = try WindowsCommand.batch(executable: executable, workingDirectory: working, arguments: app?.arguments ?? [], installer: installing, resultPath: resultPath)
                     if installing {
                         try RuntimeMaintenance.requireIdle(container, message: "安装前请先保存并退出这个环境中的 Windows 程序。Harbor 不会为安装而关闭它们。")
                     }
                     try RuntimeMaintenance.applyGraphics(.init(), container: container, backupRoot: backups)
-                    let launcher = try WindowsCommand.writeLaunchRequest(text, to: script)
-                    return .success((launcher, result, installing && file.pathExtension.lowercased() == "msi" ? "C:\\windows\\system32\\msiexec.exe" : executable))
-                } catch { return .failure(error) }
-            }.value
-            maintenanceOwners.remove(container.id)
-            guard self.launchProgress[record.id]?.isPending == true else { return }
-            switch plan {
-            case .failure(let error): self.failLaunch(record.id, reason: error.localizedDescription)
-            case .success(let (script, result, executable)):
-                self.launchProgress[record.id]?.checkedFiles(at: Date())
-                let probeTarget = LaunchProbeTarget(container: container, game: nil, since: progress.startedAt, executable: executable)
-                let observed = await Task.detached { LaunchProbe.sample([record.id: probeTarget]) }.value
-                guard let action = self.launchProgress[record.id]?.actionAfterStandaloneProbe(observed[record.id], isWorking: self.isWorking(in: container.id)) else { return }
-                if case .refuseDispatch = action {
-                    let reason = "请等待当前任务结束。"
-                    self.failLaunch(record.id, reason: reason)
-                    self.errorMessage = reason
-                    return
-                }
-
+                    return try WindowsCommand.writeLaunchRequest(text, to: script)
+                }.value
+                try checkRequest()
                 var pollingTarget = probeTarget
                 pollingTarget.completionPath = result.path
                 self.launchTargets[record.id] = pollingTarget
-                if case .focusExisting(let evidence) = action {
-                    self.launchProgress[record.id]?.observe(evidence, at: Date())
-                    self.saveLaunchSnapshot(record.id)
-                    self.focusLaunch(record.id)
-                    return
-                }
                 self.saveLaunchSnapshot(record.id)
-                self.run(title: record.title, executable: container.launcher, arguments: ["WSS-installer", script.path], success: "请求已发送；等待实际 Windows 进程与窗口。", requested: true, activityID: record.id)
+                self.run(title: record.title, containerID: container.id, owner: owner, executable: container.launcher,
+                         arguments: ["WSS-installer", launcher.path], success: "请求已发送；等待实际 Windows 进程与窗口。",
+                         requested: true, activityID: record.id)
+            } catch {
+                guard self.launchProgress[record.id]?.isPending == true else { return }
+                self.failLaunch(record.id, reason: error.localizedDescription)
             }
         }
     }

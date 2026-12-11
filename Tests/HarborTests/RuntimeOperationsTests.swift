@@ -22,11 +22,12 @@ final class RuntimeOperationsTests: XCTestCase {
         model.runtime[first.id] = RuntimeInfo(engine: "", renderer: "", hasSteam: true, initialized: true, applicationReady: true)
         model.runtime[second.id] = model.runtime[first.id]
 
-        await model.withMaintenance(in: first, unavailable: "busy") { model in
+        await model.withMaintenance(in: first, unavailable: "busy") { model, owner in
             await Task.yield()
             XCTAssertTrue(model.isWorking(in: first.id))
             XCTAssertFalse(model.isWorking(in: second.id))
-            XCTAssertFalse(model.reserveMaintenance(in: first))
+            XCTAssertNil(model.reserveMaintenance(in: first))
+            XCTAssertFalse(model.isWorking(in: first.id, excluding: owner))
             XCTAssertTrue(model.steamPowerDisabled(first))
             XCTAssertFalse(model.steamPowerDisabled(second))
             model.beginLaunch(container: first, game: nil)
@@ -35,7 +36,8 @@ final class RuntimeOperationsTests: XCTestCase {
         }
 
         XCTAssertFalse(model.isWorking(in: first.id))
-        XCTAssertTrue(model.reserveMaintenance(in: first))
+        let owner = try XCTUnwrap(model.reserveMaintenance(in: first))
+        defer { model.taskRegistry.release(owner) }
     }
 
     @MainActor
@@ -52,7 +54,8 @@ final class RuntimeOperationsTests: XCTestCase {
             try FileManager.default.createDirectory(atPath: c.prefix + "/dosdevices", withIntermediateDirectories: true)
         }
 
-        XCTAssertTrue(model.reserveMaintenance(in: first))
+        let owner = try XCTUnwrap(model.reserveMaintenance(in: first))
+        defer { model.taskRegistry.release(owner) }
         let volumes = [MountedVolume(name: "Fixture", path: root.path, uuid: "fixture")]
         let warnings = await model.restoreDriveBindings(model.state.bindings, containers: [first, second], volumes: volumes)
         XCTAssertTrue(warnings.isEmpty)

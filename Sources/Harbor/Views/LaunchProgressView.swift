@@ -175,7 +175,7 @@ struct LaunchProgressView: View {
                         .cdsButton(.outline, size: .xs)
                 }
 
-                if progress.isPending {
+                if model.canStopTracking(progress.id) {
                     Button("停止跟踪") { model.stopTracking(progress.id) }
                         .cdsButton(.ghost, size: .xs)
                         .help("只停止观察，不强制关闭 Windows 程序。")

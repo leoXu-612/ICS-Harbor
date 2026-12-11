@@ -49,12 +49,12 @@ struct SteamSessionControls: View {
                                         model.provision(container, installSteam: true)
                                     }
                                     .cdsButton(.primary, size: .sm)
-                                    .disabled(occupied || pending != nil || model.isWorking || conflict)
+                                    .disabled(occupied || model.isWorking(in: container.id) || conflict)
                                 }
                             } else if running || prewarm != nil {
                                 Button("显示 Steam", systemImage: "macwindow") { model.openSteam(container) }
                                     .cdsButton(.outline, size: .sm)
-                                    .disabled(model.steamPowerRequests[container.id] != nil || pending != nil || model.isWorking)
+                                    .disabled(!model.canOpenSteam(container))
                             }
                         }
                     }
@@ -101,7 +101,7 @@ struct SteamPowerToggle: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("显示 Steam 游戏库 · " + container.name)
                     .help(prewarm == .ready ? label : "显示 Steam 游戏库")
-                    .disabled(request == false || model.isWorking || model.revealingSteam.contains(container.id))
+                    .disabled(!model.canOpenSteam(container))
             }
             if request != nil || prewarm.map({ !$0.hasLibrary }) == true { ProgressView().controlSize(.mini) }
             if !compact || prewarm == .ready {

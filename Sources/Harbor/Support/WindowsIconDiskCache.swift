@@ -40,7 +40,7 @@ struct WindowsIconDiskCache {
     }
 
     private func openDirectory(create: Bool) -> Int32? {
-        let cacheDirectory = cacheDirectory ?? AppPaths.cache
+        let cacheDirectory = cacheDirectory ?? AppPaths(dataRoot: AppPaths.root).cache
         guard cacheDirectory.isFileURL, cacheDirectory.path.hasPrefix("/"),
               cacheDirectory.pathComponents.count > 1,
               !cacheDirectory.pathComponents.contains(".."), !cacheDirectory.pathComponents.contains(".")

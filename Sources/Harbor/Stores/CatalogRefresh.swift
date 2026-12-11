@@ -22,7 +22,7 @@ extension AppModel {
     }
 
     private func scanDirectory(silent: Bool) async {
-        let containers = state.containers, bindings = state.bindings, backups = AppPaths.backups
+        let containers = state.containers, bindings = state.bindings, backups = self.paths.backups
         let (info, authorized, renderers) = await Task.detached(priority: .utility) {
             let info = Dictionary(uniqueKeysWithValues: containers.map { ($0.id, RuntimeInfo.read($0)) })
             let authorized = Set(containers.filter { RuntimeControl.isAuthorized($0, root: backups) }.map(\.id))

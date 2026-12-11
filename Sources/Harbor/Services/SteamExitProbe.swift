@@ -82,7 +82,7 @@ enum SteamExitProbe {
     }
 
     static func clientCommand(in container: ContainerRecord, client: SteamProcessIdentity, action: SteamClientCommand.Action,
-                              expectedExecutable: String? = nil, requestID: UUID = UUID()) throws
+                              expectedExecutable: String? = nil, requestID: UUID, requests: URL) throws
         -> (executable: String, arguments: [String]) {
         let scope = Scope(container)
         let steamPath = canonical(container.steamExecutable)
@@ -96,7 +96,7 @@ enum SteamExitProbe {
               clientExecutable(client) == original.path else {
             throw HarborError.unavailable("无法确认原 Steam 客户端和正在运行的 Wine 环境，请稍后重试。")
         }
-        return try SteamClientCommand.command(action, in: container, requestID: requestID)
+        return try SteamClientCommand.command(action, in: container, requestID: requestID, requests: requests)
     }
 
     private static func hasWineServerSocket(in prefix: String) -> Bool {

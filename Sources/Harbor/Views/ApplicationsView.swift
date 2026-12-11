@@ -29,11 +29,6 @@ struct CatalogApplicationInspector: View {
                 CatalogFocusButton(model: model, entry: entry)
                     .cdsButton(.outline, size: .sm)
 
-                if entry.status == .unreadable {
-                    Text("连接原磁盘，或在启动设置中重新选择 EXE。")
-                        .cdsType(11).foregroundStyle(CDSColor.warning)
-                }
-
                 HStack {
                     Button("启动设置…", systemImage: "slider.horizontal.3") { model.editApplication(app) }
                         .cdsButton(.outline, size: .md)
@@ -246,7 +241,7 @@ struct InstallApplicationView: View {
             .formStyle(.grouped)
             .frame(height: 150)
 
-            if let id = containerID, model.busy.contains(id) || model.pendingLaunch(in: id) != nil {
+            if let id = containerID, model.busy.contains(id) || model.isWorking(in: id) {
                 Label("这个环境仍在运行。请先保存并正常退出其中的程序。", systemImage: "pause.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(CDSColor.warning)
@@ -277,10 +272,8 @@ struct InstallApplicationView: View {
                     }
                 }
                 .cdsButton(.primary, size: .md)
-                .disabled(file == nil || containerID == nil || model.isWorking
-                          || containerID.map { model.runtime[$0]?.applicationReady != true
-                              || model.busy.contains($0)
-                              || model.pendingLaunch(in: $0) != nil } == true)
+                .disabled(file == nil || containerID.map { model.runtime[$0]?.applicationReady != true
+                              || model.busy.contains($0) || model.isWorking(in: $0) } != false)
             }
         }
         .padding(CDSSpacing.section)

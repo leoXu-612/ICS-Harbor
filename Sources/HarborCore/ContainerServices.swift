@@ -132,7 +132,8 @@ public enum VolumeScanner {
 }
 
 public enum DriveMapper {
-    public static func restoreBindings(_ bindings: [DriveBinding], containers: [ContainerRecord], volumes: [MountedVolume]) -> [String] {
+    public static func restoreBindings(_ bindings: [DriveBinding], containers: [ContainerRecord], volumes: [MountedVolume],
+                                       beforeCreate: (ContainerRecord) throws -> Void = { _ in }) -> [String] {
         // Bindings are explicit consent to restore this drive for this volume UUID.
         // Reuse the non-overwriting operation: never redirect an occupied letter,
         // including dangling links, or guess by the disk's display name.
@@ -141,16 +142,19 @@ public enum DriveMapper {
             guard let container = containers.first(where: { $0.id == binding.containerID }),
                   let target = target(for: binding, volumes: volumes) else { continue }
             do {
-                try createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true)
+                try createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true) {
+                    try beforeCreate(container)
+                }
             } catch {
                 warnings.append("\(container.name) · \(binding.letter): 自动恢复未完成：\(error.localizedDescription)")
             }
         }
         return warnings
     }
-    public static func createMissingLink(container: ContainerRecord, letter: String, target: URL, allowLinkedRepair: Bool = false) throws {
+    public static func createMissingLink(container: ContainerRecord, letter: String, target: URL, allowLinkedRepair: Bool = false,
+                                         beforeWrite: () throws -> Void = {}) throws {
         guard container.origin == .managed || allowLinkedRepair else { throw HarborError.protected("关联容器需要单独确认盘符修复。") }
-        try setLink(container: container, letter: letter, target: target, replacingExisting: false)
+        try setLink(container: container, letter: letter, target: target, replacingExisting: false, beforeWrite: beforeWrite)
     }
 
     public static func repairBinding(_ binding: DriveBinding, container: ContainerRecord, volumes: [MountedVolume]) throws {
@@ -189,6 +193,7 @@ public enum DriveMapper {
         guard old != nil || !fm.fileExists(atPath: link.path) else { throw HarborError.protected("盘符位置已有文件，未覆盖。") }
         guard fm.fileExists(atPath: devices.path) else { throw HarborError.unavailable("容器尚未初始化。") }
         if !replacingExisting {
+            try beforeWrite()
             try fm.createSymbolicLink(atPath: link.path, withDestinationPath: resolved.path)
             return
         }
