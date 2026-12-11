@@ -30,13 +30,16 @@ flowchart TD
 
 | 状态或契约 | 权威位置 | 写入者与生命周期 |
 | --- | --- | --- |
-| 索引、容器、预设与前一版、收藏、分类覆盖、应用、卷绑定、活动 | HarborCore 的 AppState 与 StateStore | AppModel 在主线程协调写入；state.json 原子替换、state.previous.json 保留上一份。旧数据的可选字段保留 |
-| Steam 游戏与库、卷、冲突、运行时就绪 | SteamScanner、VolumeScanner、RuntimeInfo | refresh 重新采样，AppModel 发布；文件与卷是事实来源 |
+| 索引、容器、预设与前一版、收藏、分类、最近启动、应用、卷绑定、活动 | HarborCore 的 AppState 与 StateStore | StatePersistence 顺序提交后台写入。元数据写入成功后在主线程发布，保留写入期间产生的活动记录。StateStore 原子替换 state.json，state.previous.json 保留上一份 |
+| Steam 游戏与库、卷、冲突、运行时就绪 | SteamScanner、VolumeScanner、RuntimeInfo | 启动、手动刷新、磁盘或容器变化、任务完成以及前台清单目录时间变化触发扫描。AppModel 仅发布变化的值 |
 | 启动请求、检查点、窗口与退出证据 | LaunchProgress 和 LaunchProbe；Stores/LaunchTracking 协调 | 活跃请求随进程更新，ActivityRecord.launch 保存历史快照；重开时中止未完成跟踪 |
 | 目录启停、Steam 开关 | CatalogProcessMatcher、CatalogActions、SteamPower | 未采样、歧义、进程不存在与唯一匹配分开；快照用于显示，动作执行前再取证 |
-| 流量及图标 | TrafficMonitor、TrafficTelemetry；Views 的图像缓存 | 按采样会话、文件键缓存。流量窗口关闭或失焦按视图策略停止采样 |
+| 展示轮询 | ObservationPolling、NativeObservationSnapshot、LiveObservationState | 单次进程与窗口枚举供本周期所有展示探测器使用。智能模式按 2、6、18 或 30 秒调度，后台空闲时停轮询 |
+| 任务归属 | TaskRegistry、CommandTransport | 每个容器的任务和子进程有独立归属。命令派发前检查活请求和代际，关闭窗口、退出 Steam 和结束托管运行时另取实时证据 |
+| 再生文件 | StorageMaintenance | 启动时按年龄及份数整理 Logs 和 LaunchRequests。设置页只清理 Cache、Logs、LaunchRequests、TestReports，保护活跃请求和正在使用的缓存 |
+| 流量及图标 | TrafficMonitor、TrafficTelemetry；Views 的图像缓存 | 封面按路径、修改时间和像素尺寸在后台降采样。EXE 图标在内存和 Cache/Icons 缓存。流量窗口关闭或失焦按视图策略停止采样 |
 | 选择、过滤器、表单、外观 | AppModel、UnifiedCatalogView、SwiftUI 场景 | 临时选择及表单由界面持有；appearance 经 AppStorage 持久化 |
-| 本地运行、配置写入、外部数据 | LaunchPolicy、RuntimeControl、DriveMapper、WindowsCommand | 图形配置写入前验证授权与运行状态。盘符恢复按已绑定卷 UUID 仅补缺失映射；bootstrap 独立核验托管目标。没有远程账号或 HTTP API |
+| 本地运行、配置写入、外部数据 | LaunchPolicy、RuntimeControl、DriveMapper、WindowsCommand | 图形配置写入前验证授权与运行状态。自动恢复按已绑定卷 UUID 仅补缺失映射。确认原卷和进程状态后，手动修复才替换旧映射并清除 Wine 原始设备链接。bootstrap 独立核验托管目标。没有远程账号或 HTTP API |
 | 诊断与错误 | HarborError、LogRedactor、AppModel 活动日志、OSLog | 用户收到本地化结果，导出时脱敏；采样未知和实际零值分开 |
 | 构建与外部契约 | Package.swift、script/Info.plist、bootstrap.sh、script/catalog-window-closer | SwiftPM 声明 target；Info.plist 提供包版本和安装要求。固定组件及 C 助手与 Wine 引擎匹配 |
 
