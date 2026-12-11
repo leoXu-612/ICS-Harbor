@@ -400,7 +400,7 @@ final class StorageMaintenanceTests: XCTestCase {
             child.waitUntilExit()
         }
         let identity = try XCTUnwrap(RuntimeMaintenance.ProcessIdentity.read(child.processIdentifier, before: Date()))
-        XCTAssertEqual(identity.executable, executable.path)
+        XCTAssertEqual(identity.executable, executable.resolvingSymlinksInPath().standardizedFileURL.path)
 
         let restartedStorage = StorageMaintenance(root: root) { container, message in
             switch container.id {

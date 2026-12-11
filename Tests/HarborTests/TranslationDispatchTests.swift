@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import Harbor
@@ -94,7 +95,10 @@ final class TranslationDispatchTests: XCTestCase {
     @MainActor
     private func makeFixture() throws -> Fixture {
         let fm = FileManager.default
-        let temporary = fm.temporaryDirectory.resolvingSymlinksInPath()
+        // The shader-cache opener rejects symlinks, including macOS's /var alias.
+        let physical = try XCTUnwrap(realpath(fm.temporaryDirectory.path, nil))
+        defer { free(physical) }
+        let temporary = URL(fileURLWithPath: String(cString: physical))
         let root = temporary.appendingPathComponent("Harbor Translation " + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try fm.removeItem(at: root) }
