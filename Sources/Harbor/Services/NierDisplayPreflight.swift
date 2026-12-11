@@ -7,9 +7,6 @@ import os
 @MainActor enum NierDisplayPreflight {
     private static let repairs = DispatchQueue(label: "local.harbor.nier-display-repair", qos: .userInitiated)
     static func run(container: ContainerRecord, requests: URL, backupRoot: URL, requestID: UUID, cancelled: @escaping @MainActor @Sendable () -> Bool) async throws -> NierDisplayRepair {
-        guard let source = ShippedResource.displayProbe.url() else {
-            throw HarborError.unavailable("显示预检组件缺失，请重新安装完整 Harbor 应用。")
-        }
         // Remember even a disconnect/reconnect that returns to the same final layout.
         let displayChanged = OSAllocatedUnfairLock(initialState: false)
         let observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) { _ in
@@ -18,29 +15,37 @@ import os
         defer { NotificationCenter.default.removeObserver(observer) }
         let initialDisplay = CGMainDisplayID()
         let initialScreens = Set(NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
-        let request = try NierDisplayProbeRequest.prepare(container: container, root: requests, source: source, requestID: requestID)
+        let request = try await Task.detached(priority: .userInitiated) {
+            guard let source = ShippedResource.displayProbe.url() else {
+                throw HarborError.unavailable("显示预检组件缺失，请重新安装完整 Harbor 应用。")
+            }
+            return try NierDisplayProbeRequest.prepare(container: container, root: requests, source: source, requestID: requestID)
+        }.value
+        guard !cancelled() else { throw CancellationError() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: container.launcher)
         process.arguments = ["WSS-installer", request.launcher.path]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run()
-        let deadline = Date().addingTimeInterval(90)
-        while !FileManager.default.fileExists(atPath: request.completion.path) {
-            guard !cancelled() else { throw CancellationError() }
-            if !process.isRunning && process.terminationStatus != 0 {
-                throw HarborError.unavailable("显示预检无法启动，未修改游戏配置。诊断：\(request.directory.path)")
+        let display = try await Task.detached(priority: .utility) {
+            let deadline = ContinuousClock.now + .seconds(90)
+            while !FileManager.default.fileExists(atPath: request.completion.path) {
+                if await cancelled() { throw CancellationError() }
+                if !process.isRunning && process.terminationStatus != 0 {
+                    throw HarborError.unavailable("显示预检无法启动，未修改游戏配置。诊断：\(request.directory.path)")
+                }
+                guard ContinuousClock.now < deadline else {
+                    throw HarborError.unavailable("显示预检超时，未修改游戏配置。诊断：\(request.directory.path)")
+                }
+                try await Task.sleep(for: .milliseconds(200))
             }
-            guard Date() < deadline else {
-                throw HarborError.unavailable("显示预检超时，未修改游戏配置。诊断：\(request.directory.path)")
-            }
-            try await Task.sleep(for: .milliseconds(200))
-        }
+            return try request.result()
+        }.value
         guard !cancelled() else { throw CancellationError() }
         let currentScreens = Set(NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
         guard !displayChanged.withLock({ $0 }), CGMainDisplayID() == initialDisplay, currentScreens == initialScreens else {
             throw HarborError.unavailable("检查期间显示器连接发生变化，请再次启动游戏。原配置未修改。")
         }
-        let display = try request.result()
         // Documents may prompt for access or wait for a file provider. Never open
         // game files on AppKit's main thread. The checkpoint re-enters it briefly
         // to respect Stop tracking and display changes immediately before writes.
