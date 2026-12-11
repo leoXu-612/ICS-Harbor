@@ -8,40 +8,37 @@ struct UnifiedCatalogView: View {
     @State private var sort = [KeyPathComparator(\UnifiedCatalogEntry.name, comparator: .localizedStandard)]
     @State private var unreadablePaths: Set<String> = []
     @State private var showTraffic = false
-    @State private var showWarnings = false
+    @State private var projection = CatalogProjection()
     @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        let entries = sourceEntries
-        let rows = entries.filter(filter.includes).sorted(using: sort)
+        let catalog = projection.snapshot(model: model, source: source, unreadablePaths: unreadablePaths,
+                                          filter: filter, sort: sort)
+        let fileCheck = self.fileCheck
         let selectedID = model.selectedCatalogID
-        let selected = selectedID.flatMap { id in rows.first { $0.id == id } }
+        let selected = selectedID.flatMap { catalog[$0] }
         let selectionState = SelectionState(id: selectedID, isVisible: selected != nil, isKeyWindow: activeState == .key)
         GeometryReader { geometry in
-            let sideBySide = geometry.size.width >= 710
-            HStack(spacing: 0) {
-                if sideBySide || selected == nil {
-                    VStack(alignment: .leading, spacing: 0) {
-                        CatalogHeader(model: model, source: source, filter: $filter,
-                                      showTraffic: { showTraffic = true })
-                        Divider()
-                        if !rows.isEmpty {
-                            UnifiedCatalogTable(model: model, rows: rows,
-                                                selection: Binding(get: { selected?.id }, set: { model.selectedCatalogID = $0 }),
-                                                sort: $sort)
-                        } else {
-                            CatalogEmptyView(model: model, source: source, hasEntries: !entries.isEmpty,
-                                             clear: { filter = UnifiedCatalogFilter() })
-                        }
-                        Divider()
-                        footer(visible: rows.count, total: entries.count)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            let width = geometry.size.width
+            let sideBySide = width >= 710
+            let covered = !sideBySide && selected != nil
+            let inspectorWidth = sideBySide ? min(360, max(296, width * 0.33)) : width
+            ZStack(alignment: .trailing) {
+                // Keep the table and its AppKit scroll view mounted under the narrow inspector.
+                catalogPane(catalog)
+                    .frame(width: sideBySide && selected != nil ? width - inspectorWidth - 1 : width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .opacity(covered ? 0 : 1)
+                    .disabled(covered)
+                    .allowsHitTesting(!covered)
+                    .accessibilityHidden(covered)
+
                 if let selected {
-                    if sideBySide { Divider() }
-                    inspector(selected)
-                        .frame(width: sideBySide ? min(360, max(296, geometry.size.width * 0.33)) : geometry.size.width)
+                    HStack(spacing: 0) {
+                        if sideBySide { Divider().frame(width: 1) }
+                        inspector(selected)
+                            .frame(width: inspectorWidth)
+                    }
                 }
             }
         }
@@ -56,6 +53,10 @@ struct UnifiedCatalogView: View {
         }
         .task(id: fileCheck) {
             let paths = fileCheck.paths
+            guard !paths.isEmpty else {
+                unreadablePaths = []
+                return
+            }
             // A removable disk can stall a read; don't stat all EXEs on each keystroke.
             let unreadable = await Task.detached(priority: .utility) {
                 Set(paths.filter { !FileManager.default.isReadableFile(atPath: $0) })
@@ -64,11 +65,26 @@ struct UnifiedCatalogView: View {
         }
     }
 
-    private var sourceEntries: [UnifiedCatalogEntry] {
-        var records: [CatalogRecord] = []
-        if source == nil || source == .steam { records += model.games.map(CatalogRecord.steam) }
-        if source == nil || source == .local { records += model.applications.map(CatalogRecord.local) }
-        return records.map { UnifiedCatalogEntry(record: $0, model: model, unreadablePaths: unreadablePaths) }
+    private func catalogPane(_ catalog: CatalogProjection.Snapshot) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CatalogHeader(model: model, source: source, filter: $filter, showTraffic: { showTraffic = true })
+            Divider()
+            ZStack {
+                UnifiedCatalogTable(model: model, rows: catalog.rows,
+                                    selection: Binding(get: { model.selectedCatalogID.flatMap { catalog[$0]?.id } },
+                                                       set: { model.selectedCatalogID = $0 }),
+                                    sort: $sort)
+                    .opacity(catalog.rows.isEmpty ? 0 : 1)
+                    .accessibilityHidden(catalog.rows.isEmpty)
+                if catalog.rows.isEmpty {
+                    CatalogEmptyView(model: model, source: source, hasEntries: catalog.total != 0,
+                                     clear: { filter = UnifiedCatalogFilter() })
+                }
+            }
+            Divider()
+            CatalogFooter(model: model, source: source, visible: catalog.rows.count, total: catalog.total)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private struct FileCheck: Equatable {
@@ -76,8 +92,8 @@ struct UnifiedCatalogView: View {
         let refreshed: Date?
     }
     private var fileCheck: FileCheck {
-        FileCheck(paths: source == nil || source == .local ? model.applications.map(\.executablePath) : [],
-                  refreshed: model.lastRefreshedAt)
+        let paths = source == nil || source == .local ? model.applications.map(\.executablePath) : []
+        return FileCheck(paths: paths, refreshed: paths.isEmpty ? nil : model.lastRefreshedAt)
     }
 
     private struct SelectionState: Equatable {
@@ -125,8 +141,16 @@ struct UnifiedCatalogView: View {
         .id(entry.id)
         .background(CDSColor.surface0)
     }
+}
 
-    private func footer(visible: Int, total: Int) -> some View {
+private struct CatalogFooter: View {
+    let model: AppModel
+    let source: CatalogSource?
+    let visible: Int
+    let total: Int
+    @State private var showWarnings = false
+
+    var body: some View {
         HStack(spacing: 8) {
             Text(visible == total ? "\(total) 项" : "显示 \(visible) / \(total) 项")
             if source == nil || source == .steam {
@@ -134,8 +158,9 @@ struct UnifiedCatalogView: View {
                     Button("游戏库冲突") { model.navigate(.containers) }
                         .foregroundStyle(CDSColor.fault)
                 }
-                if model.offlineCount > 0 {
-                    Button("\(model.offlineCount) 项磁盘离线") { model.navigate(.containers) }
+                let offlineCount = model.offlineCount
+                if offlineCount > 0 {
+                    Button("\(offlineCount) 项磁盘离线") { model.navigate(.containers) }
                 }
                 if !model.warnings.isEmpty {
                     Button("扫描提示") { showWarnings.toggle() }

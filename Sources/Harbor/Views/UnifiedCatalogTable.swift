@@ -6,6 +6,11 @@ struct UnifiedCatalogTable: View {
     let rows: [UnifiedCatalogEntry]
     @Binding var selection: CatalogRecord.ID?
     @Binding var sort: [KeyPathComparator<UnifiedCatalogEntry>]
+    @State private var columnCustomization = TableColumnCustomization<UnifiedCatalogEntry>()
+
+    private enum DetailColumn: String, CaseIterable {
+        case source, kind, environment
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -59,35 +64,38 @@ struct UnifiedCatalogTable: View {
         .width(86)
     }
 
-    @ViewBuilder private func columns(width: CGFloat) -> some View {
-        if width < 660 {
-            Table(rows, selection: $selection, sortOrder: $sort) {
-                nameColumn(compact: true)
-                actionColumn
-                statusColumn
-            }
-        } else {
-            Table(rows, selection: $selection, sortOrder: $sort) {
-                nameColumn(compact: false)
-                actionColumn
-                TableColumn("来源", value: \.sourceTitle) { entry in
-                    Label(entry.sourceTitle, systemImage: entry.source.symbol)
-                        .labelStyle(.titleAndIcon).lineLimit(1)
-                }
-                .width(max(88, width * 0.13))
-                TableColumn("类型", value: \.kindTitle)
-                    .width(max(40, width * 0.07))
-                TableColumn("环境", value: \.environment) { entry in
-                    Text(entry.environment).lineLimit(1).help(entry.environment)
-                }
-                .width(max(72, width * 0.14))
-                statusColumn
-            }
-        }
-    }
-
     private func catalog(width: CGFloat) -> some View {
-        columns(width: width)
+        let compact = width < 660
+        let customization = Binding(get: {
+            var columns = columnCustomization
+            for column in DetailColumn.allCases {
+                columns[visibility: column.rawValue] = compact ? .hidden : .visible
+            }
+            return columns
+        }, set: { columnCustomization = $0 })
+
+        return Table(rows, selection: $selection, sortOrder: $sort, columnCustomization: customization) {
+            nameColumn(compact: compact)
+            actionColumn
+            TableColumn("来源", value: \.sourceTitle) { entry in
+                Label(entry.sourceTitle, systemImage: entry.source.symbol)
+                    .labelStyle(.titleAndIcon).lineLimit(1)
+            }
+            .width(max(88, width * 0.13))
+            .customizationID(DetailColumn.source.rawValue)
+            .disabledCustomizationBehavior(.visibility)
+            TableColumn("类型", value: \.kindTitle)
+                .width(max(40, width * 0.07))
+                .customizationID(DetailColumn.kind.rawValue)
+                .disabledCustomizationBehavior(.visibility)
+            TableColumn("环境", value: \.environment) { entry in
+                Text(entry.environment).lineLimit(1).help(entry.environment)
+            }
+            .width(max(72, width * 0.14))
+            .customizationID(DetailColumn.environment.rawValue)
+            .disabledCustomizationBehavior(.visibility)
+            statusColumn
+        }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: CatalogRecord.ID.self) { ids in

@@ -2,36 +2,43 @@ import SwiftUI
 import HarborCore
 
 struct LaunchProgressView: View {
-    @Bindable var model: AppModel
+    let model: AppModel
     var progress: LaunchProgress
     var compact = false
 
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: progress.isPending ? 1 : 12)) { timeline in
-            let slow = progress.isTakingLong(at: timeline.date)
-            CDSSurface(level: .two, radius: CDSRadius.xl, padding: compact ? CDSSpacing.base : CDSSpacing.roomy) {
-                VStack(alignment: .leading, spacing: CDSSpacing.snug) {
-                    header(date: timeline.date, slow: slow)
-                    checkpointBlock
-                    if let transfer = progress.transfer { transferBlock(transfer) }
-                    if slow || !compact || progress.outcome == .failed {
-                        Text(slow ? (progress.isStandalone
-                                     ? "尚未收到新状态，不等同于程序卡死。请检查安装器或系统权限提示；这里不会强制退出程序。"
-                                     : progress.current == .files
-                                       ? "磁盘读取或系统授权尚未返回，不等同于程序卡死。若 macOS 弹出磁盘访问确认，请先处理；无需重新下载游戏。"
-                                       : "尚未收到新状态，不等同于程序卡死。可以打开 Steam 查看登录或更新提示，也可以继续等待。")
-                                 : progress.explanation)
-                            .cdsType(10.5)
-                            .foregroundStyle(CDSColor.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    footer(date: timeline.date, slow: slow)
-                }
+        if progress.isPending {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                card(date: timeline.date, slow: progress.isTakingLong(at: timeline.date))
             }
-            .animation(CDSMotion.honoring(reducedMotion, CDSMotion.snappy), value: progress.completed)
+        } else {
+            card(date: progress.endedAt ?? progress.lastChangeAt, slow: false)
         }
+    }
+
+    private func card(date: Date, slow: Bool) -> some View {
+        CDSSurface(level: .two, radius: CDSRadius.xl, padding: compact ? CDSSpacing.base : CDSSpacing.roomy) {
+            VStack(alignment: .leading, spacing: CDSSpacing.snug) {
+                header(date: date, slow: slow)
+                checkpointBlock
+                if let transfer = progress.transfer { transferBlock(transfer) }
+                if slow || !compact || progress.outcome == .failed {
+                    Text(slow ? (progress.isStandalone
+                                 ? "尚未收到新状态，不等同于程序卡死。请检查安装器或系统权限提示；这里不会强制退出程序。"
+                                 : progress.current == .files
+                                   ? "磁盘读取或系统授权尚未返回，不等同于程序卡死。若 macOS 弹出磁盘访问确认，请先处理；无需重新下载游戏。"
+                                   : "尚未收到新状态，不等同于程序卡死。可以打开 Steam 查看登录或更新提示，也可以继续等待。")
+                             : progress.explanation)
+                        .cdsType(10.5)
+                        .foregroundStyle(CDSColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                footer(date: date)
+            }
+        }
+        .animation(CDSMotion.honoring(reducedMotion, CDSMotion.snappy), value: progress.completed)
     }
 
     // MARK: 头部
@@ -134,7 +141,7 @@ struct LaunchProgressView: View {
 
     // MARK: 底部
 
-    private func footer(date: Date, slow: Bool) -> some View {
+    private func footer(date: Date) -> some View {
         VStack(alignment: .leading, spacing: CDSSpacing.tight) {
             CDSHairline()
             HStack(spacing: CDSSpacing.snug) {
@@ -178,7 +185,9 @@ struct LaunchProgressView: View {
             if !compact {
                 HStack {
                     if let checked = progress.checkedAt {
-                        Text("\(max(0, Int(date.timeIntervalSince(checked)))) 秒前检查")
+                        Text(progress.isPending
+                             ? "\(max(0, Int(date.timeIntervalSince(checked)))) 秒前检查"
+                             : "最后检查：\(checked.formatted(date: .omitted, time: .standard))")
                             .cdsType(9.5, mono: true)
                     } else {
                         Text(progress.isPending ? "等待第一次进程检查" : "本次未进入进程检查")
