@@ -51,6 +51,9 @@ import AppKit
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.steamLibraryPrewarm.stop()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model?.isWorking == true else { return .terminateNow }
         return Panels.confirm(title: "组件任务还在进行", message: "退出可能中断下载或初始化。部分文件会保留，下次可重试。正在运行的游戏不会被强制退出。", action: "仍然退出") ? .terminateNow : .terminateCancel

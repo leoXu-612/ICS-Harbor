@@ -43,6 +43,7 @@ final class ShippedResourceTests: XCTestCase {
         let bundle = try XCTUnwrap(Bundle(url: app))
         XCTAssertNotNil(ShippedResource.windowCloser.url(in: bundle))
         XCTAssertNil(ShippedResource.bootstrap.url(in: bundle))
+        XCTAssertNil(ShippedResource.steamLibraryPrewarm.url(in: bundle))
         XCTAssertNil(ShippedResource.displayProbe.url(in: bundle))
     }
 }

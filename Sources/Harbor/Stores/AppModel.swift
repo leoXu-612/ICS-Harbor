@@ -36,8 +36,13 @@ import Observation
     @ObservationIgnored var catalogScanID: UInt64 = 0
     @ObservationIgnored var catalogPollActive = false
     var launchProgress: [UUID: LaunchProgress] = [:]
+    let steamLibraryPrewarm = SteamLibraryPrewarm()
+    var revealingSteam: Set<UUID> = []
+    @ObservationIgnored var pendingSteamReveal: Set<UUID> = []
     var steamPowerRequests: [UUID: Bool] = [:]
     var containerSignals: [UUID: LaunchEvidence] = [:]
+    @ObservationIgnored var steamExitWatches: [UUID: SteamExitWatch] = [:]
+    @ObservationIgnored var isPollingSteamExits = false
     var focusedLaunchID: UUID?
     var lastRefreshedAt: Date?
     @ObservationIgnored private let store: StateStore
@@ -69,13 +74,23 @@ import Observation
         launchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                Task { await self.pollSteamExits() }
                 if !self.launchTargets.isEmpty { await self.pollLaunches() }
                 if !self.liveCatalogProcesses.isEmpty || !self.launchTargets.isEmpty || !self.catalogRequests.isEmpty {
                     await self.pollCatalogActions()
                 }
             }
         }
-        Task { await refresh() }
+        let startup = Date()
+        Task {
+            await refresh()
+            if let id = UserDefaults.standard.string(forKey: "prewarmSteamContainer"),
+               let target = installedSteamEnvironments.first(where: { $0.id.uuidString == id }),
+               containerSignals[target.id]?.steamPID == nil, !busy.contains(target.id) {
+                setSteamPower(true, in: target, silently: true)
+            }
+            if canPersist { await recoverSteamResidualsAtStartup(before: startup) }
+        }
     }
 
     init(store: StateStore) {
@@ -124,7 +139,7 @@ import Observation
         let result = await Task.detached(priority: .utility) {
             let volumes = VolumeScanner.mounted()
             let driveWarnings = DriveMapper.restoreBindings(bindings, containers: containers, volumes: volumes)
-            let snapshots = steamContainers.map { SteamScanner.scan($0) }
+            let snapshots = steamContainers.map { SteamScanner.scan($0, bindings: bindings, volumes: volumes) }
             let conflicts = SteamScanner.nativeLibraryConflicts(snapshots.flatMap(\.libraries))
             return (snapshots, volumes, driveWarnings, conflicts)
         }.value
@@ -228,7 +243,14 @@ import Observation
             if container.origin == .managed { provision(container, installSteam: true) } else { errorMessage = "关联容器中未找到默认路径的 Steam.exe；请先在原容器中完成 Steam 安装。" }
             return
         }
-        beginLaunch(container: container, game: nil)
+        if steamPowerRequests[container.id] == false { return }
+        if steamPowerRequests[container.id] == true {
+            pendingSteamReveal.insert(container.id)
+        } else if steamLibraryPrewarm.phase(in: container) != nil || containerSignals[container.id]?.steamPID != nil {
+            showRunningSteam(container)
+        } else {
+            beginLaunch(container: container, game: nil)
+        }
     }
     func launchGame(_ game: GameRecord) {
         guard let container = container(game.containerID) else { return }
@@ -237,12 +259,10 @@ import Observation
     func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, runtimeEnvironment: [String: String] = [:]) {
         do {
             guard !isWorking else { throw HarborError.unavailable("请等待当前任务结束。") }
-            try FileManager.default.createDirectory(at: AppPaths.requests, withIntermediateDirectories: true)
-            let file = AppPaths.requests.appendingPathComponent(UUID().uuidString + ".cmd")
-            let launcher = try WindowsCommand.writeLaunchRequest(LaunchPolicy.batch(appID: game?.appID), to: file)
+            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container)
             var environment = ProcessInfo.processInfo.environment
             environment.merge(runtimeEnvironment) { _, selected in selected }
-            run(title: "启动 \(game?.name ?? "Steam")", executable: container.launcher, arguments: ["WSS-installer", launcher.path], environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
+            run(title: "启动 \(game?.name ?? "Steam")", executable: command.executable, arguments: command.arguments, environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
         } catch { failLaunch(activityID, reason: error.localizedDescription) }
     }
     func endManagedRuntime(_ container: ContainerRecord) {
@@ -286,9 +306,17 @@ import Observation
         return saved
     }
     func repair(_ binding: DriveBinding) {
-        guard let container = container(binding.containerID), let target = DriveMapper.target(for: binding, volumes: volumes) else { errorMessage = "没有发现该卷标识对应的磁盘，请先连接原磁盘。"; return }
-        guard Panels.confirm(title: "恢复 \(binding.letter): 映射？", message: "按保存的卷标识恢复到 \(target.path)。仅修复缺失链接，不替换其他路径。", action: "恢复") else { return }
-        do { try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true); notice = "映射已恢复；请在 Steam 中确认库已识别。"; Task { await refresh() } }
+        guard let container = container(binding.containerID), let target = DriveMapper.target(for: binding, volumes: VolumeScanner.mounted()) else { errorMessage = "没有发现该卷标识对应的磁盘，请先连接原磁盘。"; return }
+        guard Panels.confirm(title: "恢复 \(binding.letter): 映射？", message: "按保存的卷标识将盘符固定到 \(target.path)，替换该盘符的链接并清除 Wine 的自动设备关联。", action: "恢复") else { return }
+        do {
+            guard steamPowerRequests[container.id] == nil, pendingLaunch(in: container.id) == nil,
+                  !ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) else {
+                throw HarborError.unavailable("请先正常退出此环境中的 Steam 和其他 Windows 程序。")
+            }
+            try DriveMapper.repairBinding(binding, container: container, volumes: VolumeScanner.mounted())
+            notice = "盘符已恢复。重新打开 Steam 后可查看游戏库。"
+            Task { await refresh() }
+        }
         catch { errorMessage = error.localizedDescription }
     }
 

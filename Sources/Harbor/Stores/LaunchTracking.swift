@@ -14,9 +14,21 @@ extension AppModel {
     func progress(for game: GameRecord) -> LaunchProgress? {
         launchProgress.values.filter { $0.containerID == game.containerID && $0.appID == game.appID }.max { $0.startedAt < $1.startedAt }
     }
-    nonisolated static func prepareSteamLaunch(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset, backupRoot: URL) throws {
+    nonisolated static func prepareSteamLaunch(_ container: ContainerRecord, game: GameRecord?, preset: GamePreset,
+                                              backupRoot: URL, bindings: [DriveBinding], prewarming: Bool = false) throws {
         try LaunchPolicy.validateSteamRuntime(container)
-        let libraries = SteamScanner.scan(container).libraries
+        let volumes = bindings.isEmpty ? [] : VolumeScanner.mounted()
+        let libraries = SteamScanner.scan(container, includeGames: false, bindings: bindings, volumes: volumes).libraries
+        for binding in bindings {
+            let affected = libraries.filter {
+                $0.drive == binding.letter.uppercased() && (prewarming || $0.windowsPath == game?.libraryWindowsPath)
+            }
+            guard !affected.isEmpty else { continue }
+            if affected.contains(where: { !$0.isOnline }) ||
+                (prewarming && DriveMapper.hasRawMapping(container: container, letter: binding.letter)) {
+                throw HarborError.unavailable("\(binding.letter): 的 \(binding.volumeName) 游戏库未就绪。请连接原磁盘，或在运行环境中恢复绑定。")
+            }
+        }
         if !SteamScanner.nativeLibraryConflicts(libraries).isEmpty {
             throw HarborError.protected("此环境与 Mac 原生 Steam 共用游戏库。请先分开库目录，避免平台文件互相覆盖。")
         }
@@ -46,11 +58,12 @@ extension AppModel {
         registerLaunch(progress, for: record, showProgress: preset.showProgress)
         notice = nil; save()
         let backupRoot = AppPaths.backups
+        let bindings = state.bindings.filter { $0.containerID == container.id }
         // Feedback is already visible before the first external-disk access.
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> String? in
                 do {
-                    try Self.prepareSteamLaunch(container, game: game, preset: preset, backupRoot: backupRoot)
+                    try Self.prepareSteamLaunch(container, game: game, preset: preset, backupRoot: backupRoot, bindings: bindings)
                     return nil
                 } catch { return error.localizedDescription }
             }.value
@@ -108,10 +121,11 @@ extension AppModel {
         }
         guard !targets.isEmpty else { isPollingLaunches = false; return }
         let capturedTargets = targets
+        let sampledAt = Date()
         let sampled = await Task.detached(priority: .utility) { LaunchProbe.sample(capturedTargets) }.value
         let now = Date()
         for (id, evidence) in sampled {
-            if let target = targets[id] { containerSignals[target.container.id] = evidence }
+            if let target = targets[id] { publishLaunchEvidence(evidence, in: target.container.id, sampledAt: sampledAt) }
             guard var progress = launchProgress[id], launchTargets[id] != nil else { continue }
             let old = progress
             progress.observe(evidence, at: now); launchProgress[id] = progress

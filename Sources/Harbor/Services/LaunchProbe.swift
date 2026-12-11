@@ -39,12 +39,15 @@ enum LaunchProbe {
             throw HarborError.unavailable("多个环境共用同一引擎路径，无法确定 Steam 会话归属。")
         }
         return try ProcessProbe.strictEntries().filter {
-            isSteamClientCommand($0.command) && owns($0.pid, container: c)
+            isSteamClientCommand($0.command, in: c) && owns($0.pid, container: c)
         }.map(\.pid)
     }
 
-    private static func isSteamClientCommand(_ command: String) -> Bool {
-        command.replacingOccurrences(of: "/", with: "\\").lowercased() == WrapperLayout.windowsSteamExecutable.lowercased()
+    private static func isSteamClientCommand(_ command: String, in container: ContainerRecord) -> Bool {
+        if command.hasPrefix("/") {
+            return URL(fileURLWithPath: command).resolvingSymlinksInPath() == URL(fileURLWithPath: container.steamExecutable).resolvingSymlinksInPath()
+        }
+        return command.replacingOccurrences(of: "/", with: "\\").lowercased() == WrapperLayout.windowsSteamExecutable.lowercased()
     }
     static func sample(_ targets: [UUID: LaunchProbeTarget]) -> [UUID: LaunchEvidence] {
         let entries = ProcessProbe.entries()
@@ -58,7 +61,7 @@ enum LaunchProbe {
             let container = target.container
             let engine = URL(fileURLWithPath: container.layout.wineRoot).resolvingSymlinksInPath().path + "/"
             let scoped = entries.filter { entry in paths[entry.pid]?.hasPrefix(engine) == true }
-            let steam = scoped.first { isSteamClientCommand($0.command) }
+            let steam = scoped.first { isSteamClientCommand($0.command, in: container) }
             let steamFamily = scoped.filter {
                 let command = $0.command.lowercased()
                 return command.contains("\\steam\\") && (command.hasSuffix("\\steam.exe") || command.hasSuffix("\\steamwebhelper.exe"))

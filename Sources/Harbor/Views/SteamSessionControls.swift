@@ -10,6 +10,7 @@ struct SteamSessionControls: View {
     private var runtime: RuntimeInfo? { model.runtime[container.id] }
     private var signal: LaunchEvidence? { model.containerSignals[container.id] }
     private var running: Bool { signal?.steamPID != nil }
+    private var prewarm: SteamLibraryPrewarm.Phase? { model.steamLibraryPrewarm.phase(in: container) }
     private var pending: LaunchProgress? { model.pendingLaunch(in: container.id) }
     private var conflict: Bool { model.hasLibraryConflict(container) }
     private var missing: Bool { runtime?.hasSteam == false }
@@ -17,6 +18,7 @@ struct SteamSessionControls: View {
     private var status: String {
         if conflict { return "游戏库冲突" }
         if pending?.isSteamClient == true { return "启动请求处理中" }
+        if let prewarm, prewarm != .visible { return prewarm.title }
         if running { return signal?.connection.title ?? "连接状态待确认" }
         guard runtime != nil else { return "等待检查" }
         if missing { return "未检测到 Steam" }
@@ -49,7 +51,7 @@ struct SteamSessionControls: View {
                                     .cdsButton(.primary, size: .sm)
                                     .disabled(occupied || pending != nil || model.isWorking || conflict)
                                 }
-                            } else if running {
+                            } else if running || prewarm != nil {
                                 Button("显示 Steam", systemImage: "macwindow") { model.openSteam(container) }
                                     .cdsButton(.outline, size: .sm)
                                     .disabled(model.steamPowerRequests[container.id] != nil || pending != nil || model.isWorking)
@@ -83,17 +85,28 @@ struct SteamPowerToggle: View {
     var compact = false
 
     private var running: Bool { model.containerSignals[container.id]?.steamPID != nil }
+    private var prewarm: SteamLibraryPrewarm.Phase? { model.steamLibraryPrewarm.phase(in: container) }
     private var request: Bool? { model.steamPowerRequests[container.id] }
     private var label: String {
         if let request { return request ? "正在启动" : "正在退出" }
+        if let prewarm, prewarm != .visible { return prewarm.title }
         if model.containerSignals[container.id] == nil { return "正在检查" }
         return running ? "运行中" : "已关闭"
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            if request != nil { ProgressView().controlSize(.mini) }
-            if !compact { Text(label).cdsType(11).foregroundStyle(CDSColor.textSecondary) }
+            if running || request == true || prewarm != nil {
+                Button { model.openSteam(container) } label: { Image(systemName: "macwindow") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("显示 Steam 游戏库 · " + container.name)
+                    .help(prewarm == .ready ? label : "显示 Steam 游戏库")
+                    .disabled(request == false || model.isWorking || model.revealingSteam.contains(container.id))
+            }
+            if request != nil || prewarm.map({ !$0.hasLibrary }) == true { ProgressView().controlSize(.mini) }
+            if !compact || prewarm == .ready {
+                Text(compact ? "后台就绪" : label).cdsType(11).foregroundStyle(CDSColor.textSecondary)
+            }
             Toggle("Steam 客户端", isOn: Binding(get: { running }, set: { model.setSteamPower($0, in: container) }))
                 .labelsHidden()
                 .toggleStyle(.switch)

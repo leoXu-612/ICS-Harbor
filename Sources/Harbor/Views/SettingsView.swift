@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     @Binding var appearance: String
 
+    @AppStorage("prewarmSteamContainer") private var prewarmSteamContainer = ""
+
     var body: some View {
         VStack(alignment: .leading, spacing: CDSSpacing.roomy) {
             CDSPageHeader(title: "设置", subtitle: "外观、数据与版本信息。")
@@ -17,6 +19,12 @@ struct SettingsView: View {
                         .init(value: "dark", title: "深色")
                     ])
                     .frame(width: 300)
+                    CDSHairline()
+                    Picker("打开 Harbor 时预热 Steam 游戏库", selection: $prewarmSteamContainer) {
+                        Text("关闭").tag("")
+                        ForEach(model.installedSteamEnvironments) { Text($0.name).tag($0.id.uuidString) }
+                    }
+                    .fixedSize()
                 }
             }
 

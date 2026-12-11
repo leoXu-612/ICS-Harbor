@@ -18,6 +18,7 @@ enum AppPaths {
 enum ShippedResource: String, CaseIterable {
     case bootstrap = "bootstrap.sh"
     case displayProbe = "nier-display-probe.cs"
+    case steamLibraryPrewarm = "steam-library-prewarm.exe"
     case windowCloser = "catalog-window-close.exe"
 
     func url(in application: Bundle = .main) -> URL? {
