@@ -4,6 +4,9 @@ import HarborCore
 struct UnifiedCatalogTable: View {
     let model: AppModel
     let rows: [UnifiedCatalogEntry]
+    let tableFocus: FocusState<Bool>.Binding
+    let showDetails: (CatalogRecord.ID) -> Void
+    let activate: (CatalogRecord.ID) -> Void
     @Binding var selection: CatalogRecord.ID?
     @Binding var sort: [KeyPathComparator<UnifiedCatalogEntry>]
     @State private var columnCustomization = TableColumnCustomization<UnifiedCatalogEntry>()
@@ -102,7 +105,7 @@ struct UnifiedCatalogTable: View {
             if let entry = rows.first(where: { ids.contains($0.id) }) {
                 CatalogActionButton(model: model, entry: entry)
                 CatalogFocusButton(model: model, entry: entry)
-                Button("显示详情", systemImage: "sidebar.trailing") { selection = entry.id }
+                Button("显示详情", systemImage: "sidebar.trailing") { showDetails(entry.id) }
                 switch entry.record {
                 case .steam(let game):
                     if let path = game.installDirectory {
@@ -116,7 +119,16 @@ struct UnifiedCatalogTable: View {
                 CatalogItemControls(model: model, entry: entry)
             }
         } primaryAction: { ids in
-            if let id = ids.first { selection = id }
+            if let id = ids.first { activate(id) }
+        }
+        .focused(tableFocus)
+        .onKeyPress(.return, phases: [.down, .repeat]) { press in
+            guard let selection else { return .ignored }
+            if press.phase == .down, press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty {
+                activate(selection)
+            }
+            // The native table otherwise forwards modified Return to primaryAction.
+            return .handled
         }
         .accessibilityLabel("内容目录")
     }
@@ -149,11 +161,11 @@ struct CatalogStatusLabel: View {
 
     private var color: Color {
         switch status {
-        case .installed, .running: CDSColor.signal
+        case .installed, .localReady, .running: CDSColor.signal
         case .starting, .closing: CDSColor.marine
         case .conflict, .failed: CDSColor.fault
         case .incomplete, .unreadable, .noEnvironment, .uncertain: CDSColor.warning
-        case .offline, .missing, .unverified: CDSColor.textMuted
+        case .offline, .missing, .registered: CDSColor.textMuted
         }
     }
 
@@ -162,6 +174,6 @@ struct CatalogStatusLabel: View {
             Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
             Text(status.rawValue).lineLimit(1)
         }
-        .help(status == .unverified ? "已登记程序入口，尚无当前运行窗口的证据。" : status.rawValue)
+        .help(status.help)
     }
 }

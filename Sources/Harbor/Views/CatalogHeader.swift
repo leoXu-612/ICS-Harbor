@@ -5,6 +5,8 @@ struct CatalogHeader: View {
     let model: AppModel
     let source: CatalogSource?
     @Binding var filter: UnifiedCatalogFilter
+    @Binding var recentFirst: Bool
+    let showDetails: (() -> Void)?
     let showTraffic: () -> Void
     @FocusState private var searchFocused: Bool
 
@@ -15,6 +17,11 @@ struct CatalogHeader: View {
                     .cdsType(22, .semibold).lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 searchField.frame(minWidth: 110, maxWidth: 255)
+                Button("显示详情", systemImage: "sidebar.trailing") { showDetails?() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("显示所选条目的详情")
+                    .disabled(showDetails == nil)
                 Menu {
                     if source == nil || source == .local {
                         Button("添加已有 EXE…") { model.addApplication() }.disabled(model.state.containers.isEmpty)
@@ -43,11 +50,11 @@ struct CatalogHeader: View {
                     kindMenu
                     environmentMenu
                     statusMenu
-                    favoriteToggle
+                    quickControls
                 }
                 HStack {
                     Menu("筛选条件") { kindMenu; environmentMenu; statusMenu }
-                    favoriteToggle
+                    quickControls
                 }
             }
             .controlSize(.small)
@@ -121,6 +128,25 @@ struct CatalogHeader: View {
         }
         .fixedSize()
         .accessibilityLabel("状态：\(filter.status?.rawValue ?? "全部")")
+    }
+
+    private var quickControls: some View {
+        HStack(spacing: CDSSpacing.tight) {
+            Toggle("运行中", isOn: Binding(get: { filter.status == .running }, set: {
+                filter.status = $0 ? .running : nil
+            }))
+            .toggleStyle(.button)
+            .tint(CDSColor.marine)
+            .help("只显示运行中的内容")
+
+            Toggle("最近启动", systemImage: "clock", isOn: $recentFirst)
+                .toggleStyle(.button)
+                .tint(CDSColor.marine)
+                .help("最近启动优先；尚无启动记录的条目排在后面")
+
+            favoriteToggle
+        }
+        .fixedSize()
     }
 
     private var favoriteToggle: some View {

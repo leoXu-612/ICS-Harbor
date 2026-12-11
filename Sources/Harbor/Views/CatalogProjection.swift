@@ -12,8 +12,7 @@ final class CatalogProjection {
         fileprivate init(total: Int, rows: [UnifiedCatalogEntry]) {
             self.total = total
             self.rows = rows
-            rowIndices = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) },
-                                    uniquingKeysWith: { first, _ in first })
+            rowIndices = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         }
 
         subscript(id: CatalogRecord.ID) -> UnifiedCatalogEntry? { rowIndices[id].map { rows[$0] } }
@@ -44,10 +43,11 @@ final class CatalogProjection {
         let source: CatalogSource?
         let games: [GameRecord]
         let applications: [WindowsApplication]
-        let unreadablePaths: Set<String>
+        let fileReadability: [String: Bool]
         let containers: [ContainerRecord]
         let favorites: Set<String>
         let kinds: [String: CatalogKind]?
+        let lastLaunchedAt: [String: Date]?
         let processes: [String: [CatalogLiveProcess]]
         let snapshotReady: Bool
         let requests: [String: CatalogQuickAction]
@@ -57,14 +57,15 @@ final class CatalogProjection {
         let steamSwitching: Set<UUID>
         let conflictingContainers: Set<UUID>
 
-        @MainActor init(model: AppModel, source: CatalogSource?, unreadablePaths: Set<String>) {
+        @MainActor init(model: AppModel, source: CatalogSource?, fileReadability: [String: Bool]) {
             self.source = source
             games = source == nil || source == .steam ? model.games : []
             applications = source == nil || source == .local ? model.applications : []
-            self.unreadablePaths = applications.isEmpty ? [] : unreadablePaths
+            self.fileReadability = applications.isEmpty ? [:] : fileReadability
             containers = model.state.containers
             favorites = model.state.favorites
             kinds = model.state.contentKinds
+            lastLaunchedAt = model.state.lastLaunchedAt
             processes = model.liveCatalogProcesses
             snapshotReady = model.catalogSnapshotReady
             requests = model.catalogRequests
@@ -89,14 +90,18 @@ final class CatalogProjection {
     private var lastFilter: UnifiedCatalogFilter?
     private var lastSort: [KeyPathComparator<UnifiedCatalogEntry>] = []
 
-    func snapshot(model: AppModel, source: CatalogSource?, unreadablePaths: Set<String>,
+    func snapshot(model: AppModel, source: CatalogSource?, fileReadability: [String: Bool],
                   filter: UnifiedCatalogFilter, sort: [KeyPathComparator<UnifiedCatalogEntry>]) -> Snapshot {
-        let current = Inputs(model: model, source: source, unreadablePaths: unreadablePaths)
+        let current = Inputs(model: model, source: source, fileReadability: fileReadability)
         let needsProjection = current != inputs
         if needsProjection {
             inputs = current
             let records = current.games.map(CatalogRecord.steam) + current.applications.map(CatalogRecord.local)
-            entries = records.map { UnifiedCatalogEntry(record: $0, model: model, unreadablePaths: current.unreadablePaths) }
+            var rowIDs: Set<CatalogRecord.ID> = []
+            entries = records.compactMap { record in
+                guard rowIDs.insert(record.id).inserted else { return nil }
+                return UnifiedCatalogEntry(record: record, model: model, fileReadability: current.fileReadability)
+            }
         }
         if needsProjection || lastFilter != filter || lastSort != sort {
             lastFilter = filter
