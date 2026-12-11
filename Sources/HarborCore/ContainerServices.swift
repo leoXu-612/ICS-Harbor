@@ -150,22 +150,77 @@ public enum DriveMapper {
     }
     public static func createMissingLink(container: ContainerRecord, letter: String, target: URL, allowLinkedRepair: Bool = false) throws {
         guard container.origin == .managed || allowLinkedRepair else { throw HarborError.protected("关联容器需要单独确认盘符修复。") }
+        try setLink(container: container, letter: letter, target: target, replacingExisting: false)
+    }
+
+    public static func repairBinding(_ binding: DriveBinding, container: ContainerRecord, volumes: [MountedVolume]) throws {
+        guard binding.containerID == container.id, let target = target(for: binding, volumes: volumes) else {
+            throw HarborError.unavailable("没有发现该卷标识对应的磁盘，请先连接原磁盘。")
+        }
+        try setLink(container: container, letter: binding.letter, target: target, replacingExisting: true)
+    }
+
+    private static func setLink(container: ContainerRecord, letter: String, target: URL, replacingExisting: Bool) throws {
         guard letter.count == 1, let char = letter.first, char.isASCII, char.isLetter, !["c", "z"].contains(letter.lowercased()) else {
             throw HarborError.invalid("盘符必须为 C、Z 以外的单个英文字母。")
         }
         let resolved = target.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolved.path != "/", FileManager.default.fileExists(atPath: resolved.path) else { throw HarborError.unavailable("目标磁盘尚未挂载。") }
-        let dosDevices = container.layout.dosDevices
-        let link = dosDevices + "/" + letter.lowercased() + ":"
         let fm = FileManager.default
-        if let old = try? fm.destinationOfSymbolicLink(atPath: link) {
-            let actual = old.hasPrefix("/") ? URL(fileURLWithPath: old) : URL(fileURLWithPath: link).deletingLastPathComponent().appendingPathComponent(old)
-            if actual.standardizedFileURL.resolvingSymlinksInPath() == resolved { return }
-            throw HarborError.protected("\(letter.uppercased()): 已指向 \(old)。为保护原配置，不自动替换。")
+        var isDirectory: ObjCBool = false
+        guard resolved.path != "/", fm.fileExists(atPath: resolved.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw HarborError.unavailable("目标磁盘尚未挂载。")
         }
-        guard !fm.fileExists(atPath: link) else { throw HarborError.protected("盘符位置已有文件，未覆盖。") }
-        guard fm.fileExists(atPath: dosDevices) else { throw HarborError.unavailable("容器尚未初始化。") }
-        try fm.createSymbolicLink(atPath: link, withDestinationPath: resolved.path)
+        let devices = URL(fileURLWithPath: container.layout.dosDevices, isDirectory: true)
+        let link = devices.appendingPathComponent(letter.lowercased() + ":")
+        let old = try? fm.destinationOfSymbolicLink(atPath: link.path)
+        let matches = matchesTarget(resolved, container: container, letter: letter)
+        if !replacingExisting {
+            if matches { return }
+            if let old {
+                throw HarborError.protected("\(letter.uppercased()): 已指向 \(old)。请退出 Steam 后在运行环境中恢复绑定。")
+            }
+        }
+        guard old != nil || !fm.fileExists(atPath: link.path) else { throw HarborError.protected("盘符位置已有文件，未覆盖。") }
+        guard fm.fileExists(atPath: devices.path) else { throw HarborError.unavailable("容器尚未初始化。") }
+        if !replacingExisting {
+            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: resolved.path)
+            return
+        }
+
+        // Wine reuses the raw-device link when BSD disk numbers change. A fixed
+        // directory mapping reserves the letter even when its volume is offline.
+        let raw = devices.appendingPathComponent(letter.lowercased() + "::")
+        let hasRawLink = (try? fm.destinationOfSymbolicLink(atPath: raw.path)) != nil
+        guard hasRawLink || !fm.fileExists(atPath: raw.path) else { throw HarborError.protected("原始盘符位置已有文件，未覆盖。") }
+        if matches && !hasRawLink { return }
+        let staging = devices.appendingPathComponent(".harbor-drive-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        var keepStaging = false
+        defer { if !keepStaging { try? fm.removeItem(at: staging) } }
+        let newLink = staging.appendingPathComponent("mount")
+        let oldRaw = staging.appendingPathComponent("device")
+        try fm.createSymbolicLink(atPath: newLink.path, withDestinationPath: resolved.path)
+        if hasRawLink { try fm.moveItem(at: raw, to: oldRaw) }
+        if !matches && rename(newLink.path, link.path) != 0 {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            if hasRawLink {
+                keepStaging = true
+                try fm.moveItem(at: oldRaw, to: raw)
+                keepStaging = false
+            }
+            throw error
+        }
+    }
+
+    private static func matchesTarget(_ target: URL, container: ContainerRecord, letter: String) -> Bool {
+        guard let actual = SteamScanner.resolve(windowsPath: letter + ":\\", prefix: container.prefix) else { return false }
+        return URL(fileURLWithPath: actual).resolvingSymlinksInPath().path == target.resolvingSymlinksInPath().path
+    }
+
+    public static func hasRawMapping(container: ContainerRecord, letter: String) -> Bool {
+        let raw = container.layout.dosDevices + "/" + letter.lowercased() + "::"
+        let fm = FileManager.default
+        return (try? fm.destinationOfSymbolicLink(atPath: raw)) != nil || fm.fileExists(atPath: raw)
     }
     public static func target(for binding: DriveBinding, volumes: [MountedVolume]) -> URL? {
         guard !binding.volumeUUID.isEmpty, let volume = volumes.first(where: { $0.uuid == binding.volumeUUID }),
