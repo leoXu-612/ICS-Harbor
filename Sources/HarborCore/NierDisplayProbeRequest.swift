@@ -6,13 +6,13 @@ public struct NierDisplayProbeRequest: Sendable {
     public let report: URL
     public let directory: URL
 
-    public static func prepare(container: ContainerRecord, root: URL, source: URL) throws -> Self {
+    public static func prepare(container: ContainerRecord, root: URL, source: URL, requestID: UUID = UUID()) throws -> Self {
         let fm = FileManager.default
         let compiler = URL(fileURLWithPath: container.layout.driveC + "/windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
         guard fm.isReadableFile(atPath: compiler.path) else {
             throw HarborError.unavailable("此环境缺少显示预检所需的 Wine Mono 编译器，未修改游戏配置。")
         }
-        let directory = root.appendingPathComponent("Display-" + UUID().uuidString, isDirectory: true)
+        let directory = root.appendingPathComponent("Display-" + requestID.uuidString, isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try fm.copyItem(at: source, to: directory.appendingPathComponent("probe.cs"))
         let batch = """

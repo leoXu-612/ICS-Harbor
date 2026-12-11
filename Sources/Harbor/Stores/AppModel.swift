@@ -5,13 +5,28 @@ import OSLog
 import Observation
 
 @MainActor @Observable final class AppModel {
+    let live = LiveObservationState()
+    let polling = ObservationPolling()
+    let storage: StorageMaintenance
+    @ObservationIgnored var preparingCommandFiles: Set<UUID> = []
+    var storageProtection: StorageMaintenance.Protection {
+        var ids = preparingCommandFiles.union(requestProcesses.keys).union(launchTargets.keys)
+        ids.formUnion(launchProgress.values.filter { $0.isPending || $0.isObservedRunning }.map(\.id))
+        if let activeTaskID { ids.insert(activeTaskID) }
+        let names = requestProcesses.values.compactMap { $0.arguments?.last }.map { URL(fileURLWithPath: $0).lastPathComponent }
+        return .init(taskIDs: ids, requestNames: Set(names))
+    }
     var state = AppState()
     var games: [GameRecord] = []
     var libraries: [LibraryRecord] = []
     var volumes: [MountedVolume] = []
     var runtime: [UUID: RuntimeInfo] = [:]
     var runtimeAuthorized: Set<UUID> = []
-    var busy: Set<UUID> = []
+    var baselineRenderers: [UUID: String] = [:]
+    var busy: Set<UUID> {
+        get { live.busy }
+        set { live.busy = newValue }
+    }
     var warnings: [String] = []
     var conflictingLibraries: Set<String> = []
     var errorMessage: String?
@@ -26,23 +41,42 @@ import Observation
     var showAddApplication = false
     var showInstallApplication = false
     var editingApplication: WindowsApplication?
-    var isRefreshing = false
+    var isRefreshing: Bool {
+        get { live.isRefreshing }
+        set { live.isRefreshing = newValue }
+    }
     var activeTaskID: UUID?
     var activeStage = ""
     var taskProgress: Double?
-    var liveCatalogProcesses: [String: [CatalogLiveProcess]] = [:]
-    var catalogSnapshotReady = false
-    var catalogRequests: [String: CatalogQuickAction] = [:]
+    var liveCatalogProcesses: [String: [CatalogLiveProcess]] {
+        get { live.liveCatalogProcesses }
+        set { live.liveCatalogProcesses = newValue }
+    }
+    var catalogSnapshotReady: Bool {
+        get { live.catalogSnapshotReady }
+        set { live.catalogSnapshotReady = newValue }
+    }
+    var catalogRequests: [String: CatalogQuickAction] {
+        get { live.catalogRequests }
+        set { live.catalogRequests = newValue }
+    }
     @ObservationIgnored var catalogScanID: UInt64 = 0
-    @ObservationIgnored var catalogPollActive = false
-    var launchProgress: [UUID: LaunchProgress] = [:]
+    var launchProgress: [UUID: LaunchProgress] {
+        get { live.launchProgress }
+        set { live.launchProgress = newValue }
+    }
     let steamLibraryPrewarm = SteamLibraryPrewarm()
     var revealingSteam: Set<UUID> = []
     @ObservationIgnored var pendingSteamReveal: Set<UUID> = []
-    var steamPowerRequests: [UUID: Bool] = [:]
-    var containerSignals: [UUID: LaunchEvidence] = [:]
+    var steamPowerRequests: [UUID: Bool] {
+        get { live.steamPowerRequests }
+        set { live.steamPowerRequests = newValue }
+    }
+    var containerSignals: [UUID: LaunchEvidence] {
+        get { live.containerSignals }
+        set { live.containerSignals = newValue }
+    }
     @ObservationIgnored var steamExitWatches: [UUID: SteamExitWatch] = [:]
-    @ObservationIgnored var isPollingSteamExits = false
     var focusedLaunchID: UUID?
     var lastRefreshedAt: Date?
     @ObservationIgnored private let store: StateStore
@@ -50,10 +84,7 @@ import Observation
     @ObservationIgnored private var activeProcess: Process?
     @ObservationIgnored private var requestProcesses: [UUID: Process] = [:]
     @ObservationIgnored var launchTargets: [UUID: LaunchProbeTarget] = [:]
-    @ObservationIgnored var isPollingLaunches = false
-    @ObservationIgnored private var launchTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var refreshTimer: Timer?
     @ObservationIgnored private let logger = Logger(subsystem: "local.harbor.desktop", category: "workflow")
 
     convenience init() {
@@ -70,18 +101,13 @@ import Observation
                 Task { @MainActor in await self?.volumeChanged() }
             })
         }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refresh() } }
-        launchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                Task { await self.pollSteamExits() }
-                if !self.launchTargets.isEmpty { await self.pollLaunches() }
-                if !self.liveCatalogProcesses.isEmpty || !self.launchTargets.isEmpty || !self.catalogRequests.isEmpty {
-                    await self.pollCatalogActions()
-                }
-            }
-        }
+        startObservationPolling()
         let startup = Date()
+        let protection = storageProtection
+        Task {
+            do { _ = try await storage.retainOnStartup(protecting: protection, before: startup) }
+            catch { logger.error("Startup retention: \(error.localizedDescription, privacy: .public)") }
+        }
         Task {
             await refresh()
             if let id = UserDefaults.standard.string(forKey: "prewarmSteamContainer"),
@@ -95,6 +121,7 @@ import Observation
 
     init(store: StateStore) {
         self.store = store
+        self.storage = StorageMaintenance(root: store.root)
         do { state = try store.load() }
         catch { canPersist = false; errorMessage = "Harbor 配置无法读取，原文件未覆盖。\n\(error.localizedDescription)" }
     }
@@ -121,36 +148,6 @@ import Observation
     private func writeState(_ candidate: AppState) -> Bool {
         do { try store.save(candidate); return true } catch { errorMessage = "无法保存 Harbor 配置：\(error.localizedDescription)"; return false }
     }
-    func refresh() async {
-        guard !isRefreshing else { return }; isRefreshing = true
-        let containers = state.containers
-        let backupRoot = AppPaths.backups
-        // Do not let a volume-permission dialog hide the independently readable
-        // runtime and process status behind a pending library scan.
-        let status = await Task.detached(priority: .utility) {
-            (containers.map { ($0.id, RuntimeInfo.read($0)) }, ProcessProbe.entries(), containers.filter { RuntimeControl.isAuthorized($0, root: backupRoot) }.map(\.id))
-        }.value
-        runtime = Dictionary(uniqueKeysWithValues: status.0)
-        runtimeAuthorized = Set(status.2)
-        busy = Set(containers.filter { ProcessProbe.isBusy($0, entries: status.1) }.map(\.id))
-        await pollLaunches(includeIdleContainers: true)
-        let steamContainers = containers.filter { $0.preparesSteam || runtime[$0.id]?.hasSteam == true }
-        let bindings = state.bindings
-        let result = await Task.detached(priority: .utility) {
-            let volumes = VolumeScanner.mounted()
-            let driveWarnings = DriveMapper.restoreBindings(bindings, containers: containers, volumes: volumes)
-            let snapshots = steamContainers.map { SteamScanner.scan($0, bindings: bindings, volumes: volumes) }
-            let conflicts = SteamScanner.nativeLibraryConflicts(snapshots.flatMap(\.libraries))
-            return (snapshots, volumes, driveWarnings, conflicts)
-        }.value
-        games = result.0.flatMap(\.games); libraries = result.0.flatMap(\.libraries)
-        warnings = result.0.flatMap(\.warnings) + result.2
-        conflictingLibraries = result.3
-        if !conflictingLibraries.isEmpty { warnings.append("检测到原生 Mac Steam 与 Wine 登记了同一游戏库。相关启动已阻止，请先分开库目录；不会自动删除或移动文件。") }
-        volumes = result.1
-        await pollCatalogActions()
-        lastRefreshedAt = Date(); isRefreshing = false
-    }
     private func volumeChanged() async {
         let before = offlineCount
         await refresh()
@@ -160,24 +157,39 @@ import Observation
     func canCustomize(_ container: ContainerRecord) -> Bool {
         RuntimeControl.canCustomize(container, linkedAuthorized: runtimeAuthorized.contains(container.id))
     }
+    var maintenanceOwners: Set<UUID> = []
+
     func originalRenderer(_ container: ContainerRecord) -> String {
-        if let baseline = try? RuntimeControl.baseline(container, root: AppPaths.backups) { return RuntimeControl.rendererName(baseline) }
-        return runtime[container.id]?.renderer ?? "待确认"
+        baselineRenderers[container.id] ?? runtime[container.id]?.renderer ?? "待确认"
     }
     func authorizeRuntimeParameters(_ container: ContainerRecord) {
-        guard Panels.confirm(title: "允许管理 \(container.name) 的图形参数？", message: "会先验证并备份原始 Info.plist。仅修改图形后端、同步、HUD、日志级别及 Harbor 会话标记；不改存档、键位、插件、登录资料或启动脚本。配置只在环境停止后应用，关联身份不会改变。", action: "备份并允许") else { return }
-        do {
-            try RuntimeControl.authorizeLinked(container, root: AppPaths.backups, busy: ProcessProbe.isBusy(container, entries: ProcessProbe.entries()))
-            runtimeAuthorized.insert(container.id)
-            notice = "原始配置已备份并验证。现在可保存图形参数；保存不会立即改动运行中的环境。"
-        } catch { errorMessage = error.localizedDescription }
+        Task {
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+                guard Panels.confirm(title: "允许管理 \(container.name) 的图形参数？", message: "会先验证并备份原始 Info.plist。仅修改图形后端、同步、HUD、日志级别及 Harbor 会话标记；不改存档、键位、插件、登录资料或启动脚本。配置只在环境停止后应用，关联身份不会改变。", action: "备份并允许") else { return }
+                let root = AppPaths.backups
+                let renderer = try await Task.detached(priority: .userInitiated) {
+                    try RuntimeMaintenance.requireIdle(container, message: "请先正常退出这个环境中的 Steam 和其他 Windows 程序，再保存原始配置。")
+                    try RuntimeControl.authorizeLinked(container, root: root, busy: false)
+                    return (try? RuntimeControl.baseline(container, root: root)).map(RuntimeControl.rendererName)
+                }.value
+                model.baselineRenderers[container.id] = renderer
+                model.runtimeAuthorized.insert(container.id)
+                model.notice = "原始配置已备份并验证。现在可保存图形参数；保存不会立即改动运行中的环境。"
+            }
+        }
     }
     func restoreRuntimeParameters(_ container: ContainerRecord) {
-        guard Panels.confirm(title: "恢复原始图形参数？", message: "只恢复 Harbor 管理的参数，保留其他现有配置。请先正常退出此环境中的 Windows 程序；已保存的逐游戏预设仍保留，下一次启动游戏时可能再次应用。", action: "恢复原始参数") else { return }
-        do {
-            try LaunchPolicy.apply(.init(), container: container, backupRoot: AppPaths.backups, busy: ProcessProbe.isBusy(container, entries: ProcessProbe.entries()))
-            notice = "原始图形参数已恢复，游戏和存档未改变。"; Task { await refresh() }
-        } catch { errorMessage = error.localizedDescription }
+        Task {
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+                guard Panels.confirm(title: "恢复原始图形参数？", message: "只恢复 Harbor 管理的参数，保留其他现有配置。请先正常退出此环境中的 Windows 程序；已保存的逐游戏预设仍保留，下一次启动游戏时可能再次应用。", action: "恢复原始参数") else { return }
+                let root = AppPaths.backups
+                try await Task.detached(priority: .userInitiated) {
+                    try RuntimeMaintenance.applyGraphics(.init(), container: container, backupRoot: root)
+                }.value
+                model.notice = "原始图形参数已恢复，游戏和存档未改变。"
+                Task { await model.refresh() }
+            }
+        }
     }
     @discardableResult func savePreset(_ value: GamePreset, for game: GameRecord) -> Bool {
         guard canPersist, let container = container(game.containerID) else { return false }
@@ -207,12 +219,19 @@ import Observation
     }
     func linkContainer() {
         guard canPersist, let url = Panels.chooseWrapper() else { return }
-        do {
-            let discovered = try ContainerDiscovery.validateWrapper(url)
-            if state.containers.contains(where: { URL(fileURLWithPath: $0.wrapperPath).standardizedFileURL == url.standardizedFileURL }) { notice = "这个容器已经关联。"; return }
-            guard editIndex({ $0.containers.append(discovered) }) else { return }
-            Task { await refresh() }
-        } catch { errorMessage = error.localizedDescription }
+        Task {
+            do {
+                let discovered = try await Task.detached(priority: .userInitiated) {
+                    try ContainerDiscovery.validateWrapper(url)
+                }.value
+                if state.containers.contains(where: { URL(fileURLWithPath: $0.wrapperPath).standardizedFileURL == url.standardizedFileURL }) {
+                    notice = "这个容器已经关联。"
+                    return
+                }
+                guard editIndex({ $0.containers.append(discovered) }) else { return }
+                await refresh()
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
     func createContainer(name: String, purpose: ContainerPurpose = .steam) {
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,28 +247,42 @@ import Observation
     }
     func provision(_ container: ContainerRecord, installSteam: Bool? = nil) {
         guard container.origin == .managed else { errorMessage = "不会重建关联的外部容器。"; return }
-        guard let bootstrap = ShippedResource.bootstrap.url() else { errorMessage = "安装资源包缺失，请重新解压或构建 Harbor。未修改容器。"; return }
-        if ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) {
-            errorMessage = "此容器还有后台进程。请先完成或关闭其 Steam 安装器，再重试准备任务。"; return
+        Task {
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model in
+                let bootstrap = try await Task.detached(priority: .userInitiated) {
+                    guard let bootstrap = ShippedResource.bootstrap.url() else {
+                        throw HarborError.unavailable("安装资源包缺失，请重新解压或构建 Harbor。未修改容器。")
+                    }
+                    try RuntimeMaintenance.requireIdle(container, message: "此容器还有后台进程。请先完成或关闭其 Steam 安装器，再重试准备任务。")
+                    return bootstrap
+                }.value
+                var env = ProcessInfo.processInfo.environment
+                env["HARBOR_APP_DIR"] = container.wrapperPath
+                env["HARBOR_CACHE_DIR"] = AppPaths.cache.path
+                env["HARBOR_CONTAINER_ID"] = container.id.uuidString
+                let steam = installSteam ?? container.preparesSteam
+                model.run(title: "准备 \(container.name)", executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
+            }
         }
-        var env = ProcessInfo.processInfo.environment
-        env["HARBOR_APP_DIR"] = container.wrapperPath; env["HARBOR_CACHE_DIR"] = AppPaths.cache.path
-        env["HARBOR_CONTAINER_ID"] = container.id.uuidString
-        let steam = installSteam ?? container.preparesSteam
-        run(title: "准备 \(container.name)", executable: "/bin/bash", arguments: [bootstrap.path, steam ? "install" : "prepare"], environment: env, success: steam ? "运行时检查通过，Steam 安装请求已发出。请本人完成安装、许可和登录；这不代表游戏已经可玩。" : "通用 Windows 环境已准备，未安装 Steam。可在 Windows 应用页安装 EXE/MSI 或导入已有 EXE。")
     }
     func openSteam(_ container: ContainerRecord) {
-        guard container.layout.hasSteam else {
-            if container.origin == .managed { provision(container, installSteam: true) } else { errorMessage = "关联容器中未找到默认路径的 Steam.exe；请先在原容器中完成 Steam 安装。" }
-            return
-        }
-        if steamPowerRequests[container.id] == false { return }
-        if steamPowerRequests[container.id] == true {
-            pendingSteamReveal.insert(container.id)
-        } else if steamLibraryPrewarm.phase(in: container) != nil || containerSignals[container.id]?.steamPID != nil {
-            showRunningSteam(container)
-        } else {
-            beginLaunch(container: container, game: nil)
+        guard !isWorking(in: container.id) else { return }
+        Task {
+            let hasSteam = await Task.detached(priority: .userInitiated) { container.layout.hasSteam }.value
+            guard self.container(container.id) == container, !isWorking(in: container.id) else { return }
+            guard hasSteam else {
+                if container.origin == .managed { provision(container, installSteam: true) }
+                else { errorMessage = "关联容器中未找到默认路径的 Steam.exe；请先在原容器中完成 Steam 安装。" }
+                return
+            }
+            if steamPowerRequests[container.id] == false { return }
+            if steamPowerRequests[container.id] == true {
+                pendingSteamReveal.insert(container.id)
+            } else if steamLibraryPrewarm.phase(in: container) != nil || containerSignals[container.id]?.steamPID != nil {
+                showRunningSteam(container)
+            } else {
+                beginLaunch(container: container, game: nil)
+            }
         }
     }
     func launchGame(_ game: GameRecord) {
@@ -259,38 +292,73 @@ import Observation
     func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, runtimeEnvironment: [String: String] = [:]) {
         do {
             guard !isWorking else { throw HarborError.unavailable("请等待当前任务结束。") }
-            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container)
+            let command = try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID)
             var environment = ProcessInfo.processInfo.environment
             environment.merge(runtimeEnvironment) { _, selected in selected }
             run(title: "启动 \(game?.name ?? "Steam")", executable: command.executable, arguments: command.arguments, environment: environment, success: "启动请求已发送，等待实际进程与窗口。", requested: true, activityID: activityID)
         } catch { failLaunch(activityID, reason: error.localizedDescription) }
     }
     func endManagedRuntime(_ container: ContainerRecord) {
-        guard RuntimeControl.hasManagedOwnership(container) else { return }
-        guard Panels.confirm(title: "强制结束 \(container.name)？", message: "会关闭这个托管容器中的所有 Windows 程序，未保存的进度可能丢失。请先保存并退出游戏。其他容器不受影响。结束后才可切换图形预设。", action: "已保存，结束此环境") else { return }
-        run(title: "结束托管环境", executable: container.launcher, arguments: ["WSS-wineserverkill"], success: "已请求结束此托管环境。请以容器页的实时进程状态为准。", requested: true)
+        guard container.origin == .managed else { return }
+        Task {
+            await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。", whilePrewarmed: true) { model in
+                let containers = model.state.containers
+                let server = try await Task.detached(priority: .userInitiated) {
+                    try RuntimeMaintenance.managedServer(in: container, among: containers)
+                }.value
+                guard Panels.confirm(title: "强制结束 \(container.name)？", message: "会关闭这个托管容器中的所有 Windows 程序，未保存的进度可能丢失。请先保存并退出游戏。其他容器不受影响。结束后才可切换图形预设。", action: "已保存，结束此环境") else { return }
+                let currentContainers = model.state.containers
+                try await Task.detached(priority: .userInitiated) {
+                    try RuntimeMaintenance.endManagedRuntime(server, in: container, among: currentContainers)
+                }.value
+                let message = "已请求结束此托管环境。请以容器页的实时进程状态为准。"
+                model.state.prependActivity(ActivityRecord(title: "结束托管环境", detail: message, state: .succeeded))
+                model.save()
+                model.notice = message
+                Task { await model.refresh() }
+            }
+        }
     }
     func forgetContainer(_ container: ContainerRecord) {
-        guard !isWorking, pendingLaunch(in: container.id) == nil, !ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) else { errorMessage = "请先结束此容器的运行任务，再移除记录。"; return }
-        guard Panels.confirm(title: "从 Harbor 移除 \(container.name)？", message: "只移除列表记录和 Harbor 的应用入口、游戏预设、收藏、磁盘绑定。容器文件、应用、游戏和存档全部保留；之后可重新关联。", action: "移除记录，保留文件") else { return }
-        guard editIndex({ $0.removeContainer(container.id) }) else { return }
-        if case .steam = selectedCatalogID { selectedCatalogID = nil }
-        notice = "记录已移除，原文件保留在原位置。"
-        Task { await refresh() }
+        let unavailable = "请先结束此容器的运行任务，再移除记录。"
+        Task {
+            await withMaintenance(in: container, unavailable: unavailable) { model in
+                guard Panels.confirm(title: "从 Harbor 移除 \(container.name)？", message: "只移除列表记录和 Harbor 的应用入口、游戏预设、收藏、磁盘绑定。容器文件、应用、游戏和存档全部保留；之后可重新关联。", action: "移除记录，保留文件") else { return }
+                try await Task.detached(priority: .userInitiated) {
+                    try RuntimeMaintenance.requireIdle(container, message: unavailable)
+                }.value
+                guard model.editIndex({ $0.removeContainer(container.id) }) else { return }
+                if case .steam = model.selectedCatalogID { model.selectedCatalogID = nil }
+                model.notice = "记录已移除，原文件保留在原位置。"
+                Task { await model.refresh() }
+            }
+        }
     }
     func bindDrive(container: ContainerRecord, letter: String, volume: MountedVolume) {
         guard canPersist else { return }
         guard let uuid = volume.uuid else { errorMessage = "无法读取卷标识，未建立自动恢复绑定。"; return }
+        guard !isWorking(in: container.id) else { errorMessage = "请先完成当前环境的任务。"; return }
         guard Panels.confirm(title: "绑定 \(letter.uppercased()): → \(volume.name)？", message: "保存磁盘唯一标识；重连或重新打开 Harbor 时自动补回缺失的盘符。不会替换已有映射、改写 Steam 库配置或停止程序。Steam 可能需要正常退出后重开，才能重新识别这个库。", action: "建立映射") else { return }
         let binding = DriveBinding(containerID: container.id, letter: letter, volumeUUID: uuid, volumeName: volume.name)
-        guard applyDriveBinding(binding, target: URL(fileURLWithPath: volume.path)) else { return }
-        notice = "盘符已映射。是否登记为 Steam 游戏库，需要在 Wine Steam 内确认。"; showBind = false; Task { await refresh() }
+        Task {
+            guard await applyDriveBinding(binding, target: URL(fileURLWithPath: volume.path), verifyMountedVolume: true) else { return }
+            notice = "盘符已映射。是否登记为 Steam 游戏库，需要在 Wine Steam 内确认。"
+            showBind = false
+            await refresh()
+        }
     }
 
-    func applyDriveBinding(_ binding: DriveBinding, target: URL) -> Bool {
-        guard canPersist, let container = container(binding.containerID) else { return false }
+    func applyDriveBinding(_ binding: DriveBinding, target: URL, verifyMountedVolume: Bool = false) async -> Bool {
+        guard canPersist, let container = container(binding.containerID),
+              reserveMaintenance(in: container, whilePrewarmed: true) else { return false }
+        defer { maintenanceOwners.remove(container.id) }
         do {
-            try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true)
+            try await Task.detached(priority: .userInitiated) {
+                if verifyMountedVolume, DriveMapper.target(for: binding, volumes: VolumeScanner.mounted())?.path != target.standardizedFileURL.path {
+                    throw HarborError.unavailable("磁盘挂载位置已改变，请重新选择磁盘。")
+                }
+                try DriveMapper.createMissingLink(container: container, letter: binding.letter, target: target, allowLinkedRepair: true)
+            }.value
         } catch { errorMessage = error.localizedDescription; return false }
 
         var binding = binding
@@ -306,22 +374,37 @@ import Observation
         return saved
     }
     func repair(_ binding: DriveBinding) {
-        guard let container = container(binding.containerID), let target = DriveMapper.target(for: binding, volumes: VolumeScanner.mounted()) else { errorMessage = "没有发现该卷标识对应的磁盘，请先连接原磁盘。"; return }
-        guard Panels.confirm(title: "恢复 \(binding.letter): 映射？", message: "按保存的卷标识将盘符固定到 \(target.path)，替换该盘符的链接并清除 Wine 的自动设备关联。", action: "恢复") else { return }
-        do {
-            guard steamPowerRequests[container.id] == nil, pendingLaunch(in: container.id) == nil,
-                  !ProcessProbe.isBusy(container, entries: ProcessProbe.entries()) else {
-                throw HarborError.unavailable("请先正常退出此环境中的 Steam 和其他 Windows 程序。")
+        guard let container = container(binding.containerID), state.bindings.contains(binding) else { return }
+        let unavailable = "请先正常退出此环境中的 Steam 和其他 Windows 程序。"
+        Task {
+            await withMaintenance(in: container, unavailable: unavailable) { model in
+                let target = await Task.detached(priority: .userInitiated) {
+                    DriveMapper.target(for: binding, volumes: VolumeScanner.mounted())
+                }.value
+                guard let target else {
+                    throw HarborError.unavailable("没有发现该卷标识对应的磁盘，请先连接原磁盘。")
+                }
+                guard Panels.confirm(title: "恢复 \(binding.letter): 映射？", message: "按保存的卷标识将盘符固定到 \(target.path)，替换该盘符的链接并清除 Wine 的自动设备关联。", action: "恢复") else { return }
+                try await Task.detached(priority: .userInitiated) {
+                    let volumes = VolumeScanner.mounted()
+                    guard DriveMapper.target(for: binding, volumes: volumes) == target else {
+                        throw HarborError.unavailable("磁盘挂载位置已改变，请重新确认。")
+                    }
+                    try DriveMapper.repairBinding(binding, container: container, volumes: volumes) {
+                        try RuntimeMaintenance.requireIdle(container, message: unavailable)
+                    }
+                }.value
+                model.notice = "盘符已恢复。重新打开 Steam 后可查看游戏库。"
+                Task { await model.refresh() }
             }
-            try DriveMapper.repairBinding(binding, container: container, volumes: VolumeScanner.mounted())
-            notice = "盘符已恢复。重新打开 Steam 后可查看游戏库。"
-            Task { await refresh() }
         }
-        catch { errorMessage = error.localizedDescription }
     }
 
     func run(title: String, executable: String, arguments: [String], environment: [String:String]? = nil, success: String, requested: Bool = false, activityID: UUID? = nil) {
         guard !isWorking else { errorMessage = "请等待当前任务结束。"; return }
+        let cacheUse: StorageMaintenance.CacheUse?
+        do { cacheUse = environment?["HARBOR_CACHE_DIR"] == nil ? nil : try storage.acquireCacheUse() }
+        catch { errorMessage = error.localizedDescription; return }
         let id = state.beginTaskActivity(title: title, reusing: activityID)
         activeTaskID = id; activeStage = title; taskProgress = nil; save()
         let process = Process(); let pipe = Pipe()
@@ -349,7 +432,8 @@ import Observation
             let text = LogRedactor.redact(String(decoding: data, as: UTF8.self))
             Task { @MainActor in self?.appendLog(text, id: id) }
         }
-        process.terminationHandler = { [weak self] stopped in
+        process.terminationHandler = { [weak self, cacheUse] stopped in
+            withExtendedLifetime(cacheUse) {}
             Task { @MainActor in
                 guard let self else { return }
                 let status = stopped.terminationStatus
@@ -371,7 +455,7 @@ import Observation
                 }
                 activeTaskID = nil; activeProcess = nil; activeStage = ""
                 if activityID == nil { notice = success; if let index = state.activity.firstIndex(where: { $0.id == id }) { state.activity[index].detail = success } }
-                save(); Task { await self.pollLaunches() }
+                save(); Task { await self.syncObservations() }
             }
         }
         catch {

@@ -32,21 +32,21 @@ extension AppModel {
         if !SteamScanner.nativeLibraryConflicts(libraries).isEmpty {
             throw HarborError.protected("此环境与 Mac 原生 Steam 共用游戏库。请先分开库目录，避免平台文件互相覆盖。")
         }
-        let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())
         if let game {
+            let busy = preset.modifiesRuntime && RuntimeMaintenance.isBusyForGraphics(container)
             try LaunchPolicy.validate(game: game, container: container, preset: preset, busy: busy, linkedAuthorized: RuntimeControl.isAuthorized(container, root: backupRoot))
             guard let path = game.installDirectory, FileManager.default.isReadableFile(atPath: path) else { throw HarborError.unavailable("游戏目录暂时不可读。请连接原磁盘并确认权限，未触发重新下载。") }
         }
         // A cold, client-only launch restores the original baseline.
         // Showing an already-running Steam must not reset its session.
-        if game != nil || !busy {
-            try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, busy: busy)
-        }
+        if game == nil, RuntimeMaintenance.isBusyForGraphics(container) { return }
+        try RuntimeMaintenance.applyGraphics(preset, container: container, backupRoot: backupRoot,
+                                             leaveBusyConfiguration: game == nil)
     }
 
     func beginLaunch(container: ContainerRecord, game: GameRecord?) {
         guard steamPowerRequests[container.id] == nil else { notice = "正在切换此环境中的 Steam，请稍候。"; return }
-        guard !isWorking else { errorMessage = "请等待组件准备任务完成。"; return }
+        guard !isWorking(in: container.id), self.container(container.id) == container else { errorMessage = "请等待组件准备任务完成。"; return }
         if let pending = pendingLaunch(in: container.id) {
             focusedLaunchID = pending.id; notice = "这个环境已有启动请求，已显示其进度，没有重复启动。"; return
         }
@@ -60,6 +60,7 @@ extension AppModel {
         let backupRoot = AppPaths.backups
         let bindings = state.bindings.filter { $0.containerID == container.id }
         // Feedback is already visible before the first external-disk access.
+        maintenanceOwners.insert(container.id)
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> String? in
                 do {
@@ -67,6 +68,7 @@ extension AppModel {
                     return nil
                 } catch { return error.localizedDescription }
             }.value
+            maintenanceOwners.remove(container.id)
             guard self.launchProgress[record.id]?.isPending == true else { return }
             if let error = result { self.failLaunch(record.id, reason: error); return }
             self.launchProgress[record.id]?.checkedFiles(at: Date())
@@ -86,9 +88,11 @@ extension AppModel {
                 self.focusLaunch(record.id); return
             }
             if game?.appID == NierDisplayConfiguration.appID {
+                maintenanceOwners.insert(container.id)
+                defer { maintenanceOwners.remove(container.id) }
                 do {
                     self.notice = "正在检查 NieR 显示配置…"
-                    let repair = try await NierDisplayPreflight.run(container: container, requests: AppPaths.requests, backupRoot: backupRoot) {
+                    let repair = try await NierDisplayPreflight.run(container: container, requests: AppPaths.requests, backupRoot: backupRoot, requestID: record.id) {
                         self.launchProgress[record.id]?.isPending != true
                     }
                     guard self.launchProgress[record.id]?.isPending == true else { return }
@@ -113,19 +117,10 @@ extension AppModel {
         state.prependActivity(historyRecord)
     }
 
-    func pollLaunches(includeIdleContainers: Bool = false) async {
-        guard !isPollingLaunches else { return }; isPollingLaunches = true
-        var targets = launchTargets
-        if includeIdleContainers {
-            for container in state.containers { targets[container.id] = LaunchProbeTarget(container: container, game: nil, since: Date()) }
-        }
-        guard !targets.isEmpty else { isPollingLaunches = false; return }
-        let capturedTargets = targets
-        let sampledAt = Date()
-        let sampled = await Task.detached(priority: .utility) { LaunchProbe.sample(capturedTargets) }.value
+    func publishLaunchObservations(_ sampled: [UUID: LaunchEvidence], targets: [UUID: LaunchProbeTarget], sampledAt: Date) {
         let now = Date()
         for (id, evidence) in sampled {
-            if let target = targets[id] { publishLaunchEvidence(evidence, in: target.container.id, sampledAt: sampledAt) }
+            if let target = targets[id], id == target.container.id { publishLaunchEvidence(evidence, in: id, sampledAt: sampledAt) }
             guard var progress = launchProgress[id], launchTargets[id] != nil else { continue }
             let old = progress
             progress.observe(evidence, at: now); launchProgress[id] = progress
@@ -133,7 +128,6 @@ extension AppModel {
             if progress.hasSnapshotChanges(since: old) { saveLaunchSnapshot(id) }
             if !progress.isPending && !progress.isObservedRunning { launchTargets.removeValue(forKey: id) }
         }
-        isPollingLaunches = false
     }
     func saveLaunchSnapshot(_ id: UUID) {
         guard let value = launchProgress[id], let index = state.activity.firstIndex(where: { $0.id == id }) else { return }

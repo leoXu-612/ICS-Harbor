@@ -25,7 +25,7 @@ public enum ContainerDiscovery {
     }
 }
 
-public struct RuntimeInfo: Sendable {
+public struct RuntimeInfo: Equatable, Sendable {
     public var engine: String
     public var renderer: String
     public var hasSteam: Bool
@@ -154,13 +154,19 @@ public enum DriveMapper {
     }
 
     public static func repairBinding(_ binding: DriveBinding, container: ContainerRecord, volumes: [MountedVolume]) throws {
+        try repairBinding(binding, container: container, volumes: volumes, beforeWrite: {})
+    }
+
+    package static func repairBinding(_ binding: DriveBinding, container: ContainerRecord, volumes: [MountedVolume],
+                                      beforeWrite: () throws -> Void) throws {
         guard binding.containerID == container.id, let target = target(for: binding, volumes: volumes) else {
             throw HarborError.unavailable("没有发现该卷标识对应的磁盘，请先连接原磁盘。")
         }
-        try setLink(container: container, letter: binding.letter, target: target, replacingExisting: true)
+        try setLink(container: container, letter: binding.letter, target: target, replacingExisting: true, beforeWrite: beforeWrite)
     }
 
-    private static func setLink(container: ContainerRecord, letter: String, target: URL, replacingExisting: Bool) throws {
+    private static func setLink(container: ContainerRecord, letter: String, target: URL, replacingExisting: Bool,
+                                beforeWrite: () throws -> Void = {}) throws {
         guard letter.count == 1, let char = letter.first, char.isASCII, char.isLetter, !["c", "z"].contains(letter.lowercased()) else {
             throw HarborError.invalid("盘符必须为 C、Z 以外的单个英文字母。")
         }
@@ -200,6 +206,7 @@ public enum DriveMapper {
         let newLink = staging.appendingPathComponent("mount")
         let oldRaw = staging.appendingPathComponent("device")
         try fm.createSymbolicLink(atPath: newLink.path, withDestinationPath: resolved.path)
+        try beforeWrite()
         if hasRawLink { try fm.moveItem(at: raw, to: oldRaw) }
         if !matches && rename(newLink.path, link.path) != 0 {
             let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

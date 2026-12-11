@@ -131,14 +131,16 @@ final class IndexEditingTests: XCTestCase {
         let binding = DriveBinding(containerID: container.id, letter: "D", volumeUUID: "disk-id", volumeName: "Disk")
         let link = container.prefix + "/dosdevices/d:"
 
-        XCTAssertFalse(model.applyDriveBinding(binding, target: target))
+        let firstAttempt = await model.applyDriveBinding(binding, target: target)
+        XCTAssertFalse(firstAttempt)
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), target.resolvingSymlinksInPath().path)
         XCTAssertTrue(model.state.bindings.isEmpty)
         XCTAssertTrue(try store.load().bindings.isEmpty)
         XCTAssertTrue(model.errorMessage?.contains("盘符已映射，自动恢复绑定未保存") == true)
 
         try FileManager.default.removeItem(at: store.backupURL)
-        XCTAssertTrue(model.applyDriveBinding(binding, target: target))
+        let retry = await model.applyDriveBinding(binding, target: target)
+        XCTAssertTrue(retry)
         XCTAssertEqual(model.state.bindings, [binding])
         XCTAssertEqual(try store.load().bindings, [binding])
     }

@@ -23,6 +23,7 @@ extension AppModel {
 
     private func availableAction(_ record: CatalogRecord) -> CatalogQuickAction {
         guard let container = container(record.containerID) else { return .unavailable("运行环境不存在") }
+        if isWorking(in: container.id) { return .unavailable("请等待当前环境任务完成") }
         guard catalogSnapshotReady else { return .unavailable("正在确认运行状态，请稍后刷新") }
         if let running = liveCatalogProcesses[record.id.catalogKey] {
             guard running.count == 1 else { return .unavailable("无法唯一确认目标，请从程序窗口退出") }
@@ -35,7 +36,6 @@ extension AppModel {
             default: return .unavailable("同一环境正在启动其他程序")
             }
         }
-        if isWorking { return .unavailable("请等待当前环境任务完成") }
         if runtime[container.id]?.initialized == false { return .unavailable("请先在运行环境中完成准备") }
         if case .steam(let game) = record {
             if steamPowerRequests[container.id] != nil { return .unavailable("Steam 状态切换中") }
@@ -65,13 +65,6 @@ extension AppModel {
         }
     }
 
-    func pollCatalogActions() async {
-        guard !catalogPollActive else { return }
-        catalogPollActive = true
-        defer { catalogPollActive = false }
-        _ = try? await scanCatalogActions()
-    }
-
     private func stillRegistered(_ record: CatalogRecord) -> Bool {
         switch record {
         case .local(let app): return applications.contains(app)
@@ -83,14 +76,19 @@ extension AppModel {
         let intent = quickAction(for: record), key = record.id.catalogKey
         guard intent.enabled, let container = container(record.containerID) else { return }
         let original = liveCatalogProcesses[key]?.first
+        if intent == .close { maintenanceOwners.insert(container.id) }
         catalogRequests[key] = intent == .launch ? .starting : .closing
         Task {
-            defer { catalogRequests.removeValue(forKey: key) }
+            defer {
+                catalogRequests.removeValue(forKey: key)
+                if intent == .close { maintenanceOwners.remove(container.id) }
+            }
             do {
                 // Recheck at click time. A stale Start must never turn into Close,
                 // and a stale Close must never apply to a replacement process.
                 let current = try await scanCatalogActions()
-                guard stillRegistered(record), self.container(container.id)?.wrapperPath == container.wrapperPath else { return }
+                guard stillRegistered(record), self.container(container.id) == container,
+                      intent == .close || !isWorking(in: container.id) else { return }
                 if intent == .launch {
                     guard current[key] == nil, availableAction(record) == .launch else {
                         notice = "运行状态已改变，请查看条目的当前操作。"; return

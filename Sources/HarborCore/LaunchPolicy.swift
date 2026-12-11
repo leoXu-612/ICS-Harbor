@@ -51,6 +51,11 @@ public enum LaunchPolicy {
         return result
     }
     public static func apply(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL, busy: Bool) throws {
+        try apply(preset, container: container, backupRoot: backupRoot, busy: busy, beforeWrite: { true })
+    }
+
+    package static func apply(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL,
+                              busy: Bool = false, beforeWrite: () throws -> Bool) throws {
         if !RuntimeControl.isAuthorized(container, root: backupRoot) {
             guard !preset.modifiesRuntime else { throw HarborError.protected("未授权修改关联容器的图形配置。") }
             return
@@ -67,10 +72,16 @@ public enum LaunchPolicy {
         for key in ["D3DMETAL", "DXVK", "WINEESYNC", "WINEMSYNC", "METAL_HUD", "WINEDEBUG", "HarborSessionEnvironment"] { updated[key] = desired[key] }
         guard !NSDictionary(dictionary: updated).isEqual(to: plist) else { return }
         guard !busy else { throw HarborError.protected("切换或恢复预设需要先结束这个托管容器。运行中的环境未被修改。") }
-        try FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        let replacement = try PropertyListSerialization.data(fromPropertyList: updated, format: .xml, options: 0)
+        let fm = FileManager.default
+        try fm.createDirectory(at: backupRoot, withIntermediateDirectories: true)
         let backup = backupRoot.appendingPathComponent(container.id.uuidString + "-" + UUID().uuidString + ".plist")
         try previous.write(to: backup, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-        try PropertyListSerialization.data(fromPropertyList: updated, format: .xml, options: 0).write(to: file, options: .atomic)
+        var writeStarted = false
+        defer { if !writeStarted { try? fm.removeItem(at: backup) } }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        guard try beforeWrite() else { return }
+        writeStarted = true
+        try replacement.write(to: file, options: .atomic)
     }
 }

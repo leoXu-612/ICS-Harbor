@@ -6,7 +6,7 @@ import os
 
 @MainActor enum NierDisplayPreflight {
     private static let repairs = DispatchQueue(label: "local.harbor.nier-display-repair", qos: .userInitiated)
-    static func run(container: ContainerRecord, requests: URL, backupRoot: URL, cancelled: @escaping @MainActor @Sendable () -> Bool) async throws -> NierDisplayRepair {
+    static func run(container: ContainerRecord, requests: URL, backupRoot: URL, requestID: UUID, cancelled: @escaping @MainActor @Sendable () -> Bool) async throws -> NierDisplayRepair {
         guard let source = ShippedResource.displayProbe.url() else {
             throw HarborError.unavailable("显示预检组件缺失，请重新安装完整 Harbor 应用。")
         }
@@ -18,7 +18,7 @@ import os
         defer { NotificationCenter.default.removeObserver(observer) }
         let initialDisplay = CGMainDisplayID()
         let initialScreens = Set(NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
-        let request = try NierDisplayProbeRequest.prepare(container: container, root: requests, source: source)
+        let request = try NierDisplayProbeRequest.prepare(container: container, root: requests, source: source, requestID: requestID)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: container.launcher)
         process.arguments = ["WSS-installer", request.launcher.path]

@@ -23,7 +23,7 @@ public struct TransferProgress: Codable, Equatable, Sendable {
     public var fraction: Double { total > 0 ? min(1, max(0, Double(completed) / Double(total))) : 0 }
     public init(completed: Int64, total: Int64, recordedAt: Date) { self.completed = completed; self.total = total; self.recordedAt = recordedAt }
 }
-public struct LaunchEvidence: Sendable {
+public struct LaunchEvidence: Equatable, Sendable {
     public var runtimeRunning = false
     public var steamPID: Int32?
     public var steamWindowPID: Int32?

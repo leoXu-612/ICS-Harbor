@@ -65,40 +65,49 @@ final class SteamLibraryPrewarm {
         return phase
     }
 
-    func start(in container: ContainerRecord, onChange: @escaping @MainActor (Phase) -> Void) throws {
-        let fm = FileManager.default
-        guard session == nil, let resource = ShippedResource.steamLibraryPrewarm.url() else {
-            throw HarborError.unavailable("缺少 Steam 游戏库预热组件。")
-        }
-        let identity = try Self.identity(in: container)
-        // The wrapper's compatibility entry receives one generated ASCII filename.
-        // No account data, user argv, or prefix mutation is part of the protocol.
+    func start(in container: ContainerRecord, onChange: @escaping @MainActor (Phase) -> Void) async throws {
+        guard session == nil else { throw HarborError.unavailable("Steam 游戏库已在预热。") }
         let directory = URL(fileURLWithPath: "/private/tmp/harbor-steam-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let helper = directory.appendingPathComponent(ShippedResource.steamLibraryPrewarm.rawValue)
-        let launcher = Process()
-        launcher.executableURL = URL(fileURLWithPath: container.launcher)
-        launcher.arguments = ["WSS-installer", helper.path]
-        launcher.standardOutput = FileHandle.nullDevice
-        launcher.standardError = FileHandle.nullDevice
-        do {
-            try fm.copyItem(at: resource, to: helper)
-            try Self.write(identity, named: "identity", in: directory)
-            try Self.renewLease(in: directory)
-            try launcher.run()
-        } catch {
-            try? fm.removeItem(at: directory)
-            throw error
-        }
         let started = Session(container: container, directory: directory, launched: .now)
         session = started
         phase = .starting
+        let launcher = Process()
+        do {
+            let helper = try await Task.detached(priority: .utility) {
+                guard let resource = ShippedResource.steamLibraryPrewarm.url() else {
+                    throw HarborError.unavailable("缺少 Steam 游戏库预热组件。")
+                }
+                let identity = try Self.identity(in: container)
+                let fm = FileManager.default
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let helper = directory.appendingPathComponent(ShippedResource.steamLibraryPrewarm.rawValue)
+                try fm.copyItem(at: resource, to: helper)
+                try Self.write(identity, named: "identity", in: directory)
+                try Self.renewLease(in: directory)
+                return helper
+            }.value
+            guard session?.directory == directory else { throw CancellationError() }
+            launcher.executableURL = URL(fileURLWithPath: container.launcher)
+            launcher.arguments = ["WSS-installer", helper.path]
+            launcher.standardOutput = FileHandle.nullDevice
+            launcher.standardError = FileHandle.nullDevice
+            try launcher.run()
+        } catch {
+            if session?.directory == directory { stop() }
+            throw error
+        }
         logger.info("Started Steam Library prewarm")
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.session?.directory == directory else { return }
                 do {
-                    let next = Self.readPhase(in: directory)
+                    let (next, recent) = try await Task.detached(priority: .utility) {
+                        let phase = Self.readPhase(in: directory)
+                        let recent = Self.hasRecentPulse(in: directory)
+                        try Self.renewLease(in: directory)
+                        return (phase, recent)
+                    }.value
+                    guard !Task.isCancelled, self.session?.directory == directory else { return }
                     if let next, next != self.phase {
                         self.phase = next
                         let elapsed = Self.milliseconds(since: started.launched)
@@ -115,13 +124,13 @@ final class SteamLibraryPrewarm {
                             self.stop()
                             return
                         }
-                    } else if !Self.hasRecentPulse(in: directory) {
+                    } else if !recent {
                         onChange(.ended)
                         self.stop()
                         return
                     }
-                    try Self.renewLease(in: directory)
                 } catch {
+                    guard self.session?.directory == directory else { return }
                     onChange(.refused)
                     self.stop()
                     return
@@ -142,14 +151,19 @@ final class SteamLibraryPrewarm {
         do {
             // The click issues only this atomic write. The resident helper already
             // holds the original Steam process and selected window in its prefix.
-            try Self.write([token, Self.expires(after: wait)], named: "reveal", in: session.directory)
+            try await Task.detached(priority: .userInitiated) {
+                try Self.write([token, Self.expires(after: wait)], named: "reveal", in: session.directory)
+            }.value
             while ContinuousClock.now < deadline {
-                for outcome in [Reveal.shown, .opened, .unfocused] {
-                    if Self.readToken(named: outcome.rawValue, in: session.directory) == token {
-                        let elapsed = Self.milliseconds(since: started)
-                        logger.info("Steam reveal \(outcome.rawValue, privacy: .public) in \(elapsed) ms")
-                        return outcome
+                let result = await Task.detached(priority: .userInitiated) {
+                    [Reveal.shown, .opened, .unfocused].first {
+                        Self.readToken(named: $0.rawValue, in: session.directory) == token
                     }
+                }.value
+                if let result, self.session?.directory == session.directory {
+                    let elapsed = Self.milliseconds(since: started)
+                    logger.info("Steam reveal \(result.rawValue, privacy: .public) in \(elapsed) ms")
+                    return result
                 }
                 guard self.session?.directory == session.directory else { break }
                 try await Task.sleep(for: .milliseconds(40))
@@ -173,7 +187,7 @@ final class SteamLibraryPrewarm {
         session = nil
     }
 
-    private static func identity(in container: ContainerRecord) throws -> [UInt64] {
+    nonisolated private static func identity(in container: ContainerRecord) throws -> [UInt64] {
         func canonical(_ path: String) -> String {
             URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
         }
@@ -198,38 +212,38 @@ final class SteamLibraryPrewarm {
         return [driveID, steamID]
     }
 
-    private static func hasRecentPulse(in directory: URL) -> Bool {
+    nonisolated private static func hasRecentPulse(in directory: URL) -> Bool {
         let file = directory.appendingPathComponent("phase")
         guard let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else { return false }
         return Date().timeIntervalSince(date) < 8
     }
 
-    private static func readPhase(in directory: URL) -> Phase? {
+    nonisolated private static func readPhase(in directory: URL) -> Phase? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("phase")), data.count == 1 else { return nil }
         return Phase(rawValue: String(decoding: data, as: UTF8.self))
     }
 
-    private static func readToken(named name: String, in directory: URL) -> UInt64? {
+    nonisolated private static func readToken(named name: String, in directory: URL) -> UInt64? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)), data.count == 8 else { return nil }
         return data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
     }
 
-    private static func expires(after seconds: Double) -> UInt64 {
+    nonisolated private static func expires(after seconds: Double) -> UInt64 {
         UInt64((Date().timeIntervalSince1970 + 11_644_473_600 + seconds) * 10_000_000)
     }
 
-    private static func renewLease(in directory: URL) throws {
+    nonisolated private static func renewLease(in directory: URL) throws {
         try write([expires(after: 8)], named: "lease", in: directory)
     }
 
-    private static func write(_ words: [UInt64], named name: String, in directory: URL) throws {
+    nonisolated private static func write(_ words: [UInt64], named name: String, in directory: URL) throws {
         var encoded = words.map(\.littleEndian)
         try encoded.withUnsafeMutableBytes { bytes in
             try Data(bytes).write(to: directory.appendingPathComponent(name), options: .atomic)
         }
     }
 
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int64 {
+    nonisolated private static func milliseconds(since start: ContinuousClock.Instant) -> Int64 {
         let elapsed = start.duration(to: .now).components
         return elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
     }

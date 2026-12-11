@@ -2,21 +2,7 @@ import Foundation
 import HarborCore
 
 extension AppModel {
-    func pollSteamExits() async {
-        guard !isPollingSteamExits else { return }
-        let containers = state.containers
-        let targets = containers.filter {
-            (runtime[$0.id]?.hasSteam == true || containerSignals[$0.id]?.steamPID != nil || steamExitWatches[$0.id]?.client != nil)
-                && steamPowerRequests[$0.id] == nil
-        }
-        guard !targets.isEmpty else { return }
-        isPollingSteamExits = true
-        defer { isPollingSteamExits = false }
-        let sampledAt = Date()
-        let observations = await Task.detached(priority: .utility) {
-            SteamExitProbe.clients(in: targets, containers: containers, sampledAt: sampledAt)
-        }.value
-        guard state.containers == containers else { return }
+    func publishSteamObservations(_ observations: [UUID: SteamClientObservation], targets: [ContainerRecord], sampledAt: Date) {
         for target in targets where steamPowerRequests[target.id] == nil {
             guard let observation = observations[target.id] else { continue }
             if let cutoff = applySteamExitObservation(observation, in: target.id, at: sampledAt) {
@@ -36,14 +22,17 @@ extension AppModel {
                 updated.connection = containerSignals[id]?.connection ?? .unknown
             }
         }
-        containerSignals[id] = updated
+        if containerSignals[id] != updated { containerSignals[id] = updated }
     }
 
     func requestSteamExit(_ c: ContainerRecord, displayedPID: Int32) {
+        guard container(c.id) == c, !isWorking(in: c.id), steamPowerRequests[c.id] == nil else { return }
         let expected = steamExitWatches[c.id]?.client
+        let fileID = UUID()
+        preparingCommandFiles.insert(fileID)
         steamPowerRequests[c.id] = false
         Task {
-            defer { steamPowerRequests.removeValue(forKey: c.id) }
+            defer { preparingCommandFiles.remove(fileID); steamPowerRequests.removeValue(forKey: c.id) }
             do {
                 let containers = state.containers
                 let games = games.filter { $0.containerID == c.id && $0.installDirectory != nil }
@@ -77,7 +66,7 @@ extension AppModel {
                     let observed = SteamExitProbe.clients(in: [c], containers: containers, sampledAt: checkedAt)[c.id] ?? .inconclusive
                     let command = observed == initial
                         ? try SteamExitProbe.clientCommand(in: c, client: client, action: .shutdown,
-                                                          expectedExecutable: clientExecutable)
+                                                          expectedExecutable: clientExecutable, requestID: fileID)
                         : nil
                     return (observed, command)
                 }.value
@@ -95,20 +84,21 @@ extension AppModel {
                 let request = record.id
                 run(title: record.title, executable: command.executable, arguments: command.arguments,
                     success: record.detail, requested: true, activityID: request)
+                let submitted = Date()
                 let deadline = ContinuousClock.now + .seconds(30)
                 var latest = initial
                 repeat {
-                    try await Task.sleep(for: .milliseconds(350))
+                    try await Task.sleep(for: .seconds(2))
                     guard state.containers == containers else {
                         finishSteamRequest(request, succeeded: false, message: "运行环境已改变，停止确认 Steam 退出。")
                         return
                     }
-                    let sampleTime = Date()
-                    latest = await Task.detached(priority: .userInitiated) {
-                        SteamExitProbe.clients(in: [c], containers: containers, sampledAt: sampleTime)[c.id] ?? .inconclusive
-                    }.value
-                    guard state.containers == containers else { continue }
-                    let cutoff = applySteamExitObservation(latest, in: c.id, at: sampleTime)
+                    guard let sample = polling.steamSamples[c.id], sample.date >= submitted else {
+                        latest = .inconclusive
+                        continue
+                    }
+                    latest = sample.observation
+                    let cutoff = applySteamExitObservation(latest, in: c.id, at: sample.date)
                     switch latest {
                     case .absent:
                         recordSteamExit(c, request: request, cutoff: cutoff)
@@ -200,6 +190,8 @@ extension AppModel {
 
     private func cleanSteamResiduals(in c: ContainerRecord, containers: [ContainerRecord],
                                      before cutoff: Date, atStartup: Bool = false) async -> SteamResidualResult {
+        guard reserveMaintenance(in: c, whilePrewarmed: true) else { return .skipped }
+        defer { maintenanceOwners.remove(c.id) }
         @MainActor func canClean() -> Bool {
             guard !Task.isCancelled, state.containers == containers, containers.contains(c),
                   steamPowerRequests[c.id] == nil, pendingLaunch(in: c.id) == nil else { return false }

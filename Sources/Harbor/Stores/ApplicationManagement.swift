@@ -36,7 +36,7 @@ extension AppModel {
         beginStandalone(container: container, app: nil, installerURL: url)
     }
     private func beginStandalone(container: ContainerRecord, app: WindowsApplication?, installerURL: URL?) {
-        guard !isWorking else { errorMessage = "请等待组件准备任务完成。"; return }
+        guard !isWorking(in: container.id), self.container(container.id) == container, steamPowerRequests[container.id] == nil else { errorMessage = "请等待组件准备任务完成。"; return }
         if let pending = pendingLaunch(in: container.id) { presentProgress(pending.id); return }
         let installing = installerURL != nil
         let file = installerURL ?? URL(fileURLWithPath: app!.executablePath)
@@ -46,16 +46,15 @@ extension AppModel {
         registerLaunch(progress, for: record, showProgress: true)
         save()
         let requests = AppPaths.requests, backups = AppPaths.backups
+        maintenanceOwners.insert(container.id)
         Task {
             let plan = await Task.detached(priority: .userInitiated) { () -> Result<(URL, URL, String), Error> in
                 do {
                     try LaunchPolicy.validateStandaloneRuntime(container, installing: installing)
-                    let busy = ProcessProbe.isBusy(container, entries: ProcessProbe.entries())
                     if installing {
                         guard RuntimeControl.hasManagedOwnership(container) else {
                             throw HarborError.protected("安装新软件请使用 Harbor 托管环境，避免改动关联游戏容器。已安装的 EXE 可以只导入启动入口。")
                         }
-                        guard !busy else { throw HarborError.protected("安装前请先保存并退出这个环境中的 Windows 程序。Harbor 不会为安装而关闭它们。") }
                         try WindowsCommand.validateFile(file, installer: true)
                     } else if let app { try WindowsCommand.validate(app, container: container) }
                     let executable = try WindowsCommand.windowsPath(file, container: container)
@@ -66,11 +65,15 @@ extension AppModel {
                     let result = requests.appendingPathComponent(record.id.uuidString + ".exit")
                     let resultPath = try WindowsCommand.windowsPath(result, container: container)
                     let text = try WindowsCommand.batch(executable: executable, workingDirectory: working, arguments: app?.arguments ?? [], installer: installing, resultPath: resultPath)
-                    try LaunchPolicy.apply(.init(), container: container, backupRoot: backups, busy: busy)
+                    if installing {
+                        try RuntimeMaintenance.requireIdle(container, message: "安装前请先保存并退出这个环境中的 Windows 程序。Harbor 不会为安装而关闭它们。")
+                    }
+                    try RuntimeMaintenance.applyGraphics(.init(), container: container, backupRoot: backups)
                     let launcher = try WindowsCommand.writeLaunchRequest(text, to: script)
                     return .success((launcher, result, installing && file.pathExtension.lowercased() == "msi" ? "C:\\windows\\system32\\msiexec.exe" : executable))
                 } catch { return .failure(error) }
             }.value
+            maintenanceOwners.remove(container.id)
             guard self.launchProgress[record.id]?.isPending == true else { return }
             switch plan {
             case .failure(let error): self.failLaunch(record.id, reason: error.localizedDescription)
@@ -78,7 +81,7 @@ extension AppModel {
                 self.launchProgress[record.id]?.checkedFiles(at: Date())
                 let probeTarget = LaunchProbeTarget(container: container, game: nil, since: progress.startedAt, executable: executable)
                 let observed = await Task.detached { LaunchProbe.sample([record.id: probeTarget]) }.value
-                guard let action = self.launchProgress[record.id]?.actionAfterStandaloneProbe(observed[record.id], isWorking: self.isWorking) else { return }
+                guard let action = self.launchProgress[record.id]?.actionAfterStandaloneProbe(observed[record.id], isWorking: self.isWorking(in: container.id)) else { return }
                 if case .refuseDispatch = action {
                     let reason = "请等待当前任务结束。"
                     self.failLaunch(record.id, reason: reason)
