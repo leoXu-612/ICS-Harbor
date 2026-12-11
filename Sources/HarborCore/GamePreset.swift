@@ -58,6 +58,10 @@ public struct GamePreset: Codable, Equatable, Sendable {
     public var metalHUD: Bool { get { hud == .enabled } set { hud = newValue ? .enabled : .disabled } }
     public var hasDXMTOverrides: Bool { frameLimit != .inherit || forceSDR != .inherit || handleAltTab != .inherit }
     public var modifiesRuntime: Bool { renderer != .inherit || sync != .inherit || hud != .inherit || logging != .inherit || hasDXMTOverrides }
+    public func runtimeParametersDiffer(from other: GamePreset) -> Bool {
+        renderer != other.renderer || sync != other.sync || hud != other.hud || logging != other.logging
+            || frameLimit != other.frameLimit || forceSDR != other.forceSDR || handleAltTab != other.handleAltTab
+    }
     public var summary: String {
         var parts: [String] = []
         if renderer != .inherit { parts.append(renderer.title) }

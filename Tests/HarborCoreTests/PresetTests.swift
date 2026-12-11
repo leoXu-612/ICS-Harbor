@@ -228,4 +228,34 @@ final class PresetTests: XCTestCase {
         XCTAssertTrue(p.isTakingLong(at: start.addingTimeInterval(91)))
         XCTAssertEqual(p.completedCount, 1); XCTAssertEqual(p.automaticDisplay, false)
     }
+    func testRuntimeParametersDifferMatchesModifiesRuntimeFields() {
+        let base = GamePreset()
+        var harborOnly = base
+        harborOnly.showProgress = false
+        harborOnly.focusOnWindow = true
+        harborOnly.waitThreshold = .seconds180
+        XCTAssertFalse(harborOnly.runtimeParametersDiffer(from: base))
+
+        var hudOnly = base; hudOnly.hud = .enabled
+        XCTAssertTrue(hudOnly.runtimeParametersDiffer(from: base))
+        XCTAssertTrue(base.runtimeParametersDiffer(from: hudOnly))
+
+        var loggingOnly = base; loggingOnly.logging = .warnings
+        XCTAssertTrue(loggingOnly.runtimeParametersDiffer(from: base))
+
+        var rendererOnly = base; rendererOnly.renderer = .dxmt
+        XCTAssertTrue(rendererOnly.runtimeParametersDiffer(from: base))
+
+        var syncOnly = base; syncOnly.sync = .msync
+        XCTAssertTrue(syncOnly.runtimeParametersDiffer(from: base))
+
+        var frameLimitOnly = base; frameLimitOnly.frameLimit = .fps60
+        XCTAssertTrue(frameLimitOnly.runtimeParametersDiffer(from: base))
+
+        var forceSDROnly = base; forceSDROnly.forceSDR = .enabled
+        XCTAssertTrue(forceSDROnly.runtimeParametersDiffer(from: base))
+
+        var altTabOnly = base; altTabOnly.handleAltTab = .enabled
+        XCTAssertTrue(altTabOnly.runtimeParametersDiffer(from: base))
+    }
 }

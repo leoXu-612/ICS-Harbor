@@ -53,7 +53,11 @@ struct CatalogHeader: View {
                     quickControls
                 }
                 HStack {
-                    Menu("筛选条件") { kindMenu; environmentMenu; statusMenu }
+                    filterMenu(title: "筛选条件", active: filter.kind != nil || filter.environmentID != nil || filter.status != nil) {
+                        Menu(filter.kind?.title ?? "类型") { kindPicker }
+                        Menu(environmentMenuTitle) { environmentPicker }
+                        Menu(filter.status?.rawValue ?? "状态") { statusPicker }
+                    }
                     quickControls
                 }
             }
@@ -90,44 +94,75 @@ struct CatalogHeader: View {
         }
     }
 
-    private var kindMenu: some View {
-        Menu(filter.kind?.title ?? "类型") {
-            Picker("类型", selection: $filter.kind) {
-                Text("所有类型").tag(CatalogKind?.none)
-                Text(CatalogKind.game.title).tag(Optional(CatalogKind.game))
-                Text(CatalogKind.application.title).tag(Optional(CatalogKind.application))
-            }
-            .pickerStyle(.inline)
+    private func filterMenu<Content: View>(
+        title: String,
+        active: Bool,
+        maxWidth: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu {
+            content()
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
+        .menuStyle(.borderlessButton)
+        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+        .tint(active ? CDSColor.marine : CDSColor.textPrimary)
+        .foregroundStyle(active ? CDSColor.marine : CDSColor.textPrimary)
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .frame(maxWidth: maxWidth)
+        .background(active ? CDSColor.marineSubtle : CDSColor.fillSecondary,
+                    in: RoundedRectangle(cornerRadius: CDSRadius.md, style: .continuous))
+        .cdsHairlineBorder(radius: CDSRadius.md, color: active ? CDSColor.marine.opacity(0.35) : CDSColor.border)
         .fixedSize()
-        .accessibilityLabel("类型：\(filter.kind?.title ?? "全部")")
+    }
+
+    private var kindPicker: some View {
+        Picker("类型", selection: $filter.kind) {
+            Text("所有类型").tag(CatalogKind?.none)
+            Text(CatalogKind.game.title).tag(Optional(CatalogKind.game))
+            Text(CatalogKind.application.title).tag(Optional(CatalogKind.application))
+        }
+        .pickerStyle(.inline)
+    }
+
+    private var kindMenu: some View {
+        filterMenu(title: filter.kind?.title ?? "类型", active: filter.kind != nil) { kindPicker }
+            .accessibilityLabel("类型：\(filter.kind?.title ?? "全部")")
+    }
+
+    private var environmentMenuTitle: String {
+        filter.environmentID.map { model.container($0)?.name ?? "环境不可用" } ?? "环境"
+    }
+
+    private var environmentPicker: some View {
+        Picker("环境", selection: $filter.environmentID) {
+            Text("所有环境").tag(UUID?.none)
+            ForEach(model.state.containers) { Text($0.name).tag(Optional($0.id)) }
+        }
+        .pickerStyle(.inline)
     }
 
     private var environmentMenu: some View {
-        let name = filter.environmentID.map { model.container($0)?.name ?? "环境不可用" }
-        return Menu {
-            Picker("环境", selection: $filter.environmentID) {
-                Text("所有环境").tag(UUID?.none)
-                ForEach(model.state.containers) { Text($0.name).tag(Optional($0.id)) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Text(name ?? "环境").lineLimit(1).truncationMode(.tail)
+        filterMenu(title: environmentMenuTitle, active: filter.environmentID != nil,
+                   maxWidth: filter.environmentID == nil ? nil : 130) { environmentPicker }
+            .accessibilityLabel("环境：\(filter.environmentID == nil ? "全部" : environmentMenuTitle)")
+    }
+
+    private var statusPicker: some View {
+        Picker("状态", selection: $filter.status) {
+            Text("所有状态").tag(CatalogStatus?.none)
+            ForEach(CatalogStatus.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
         }
-        .frame(maxWidth: name == nil ? 60 : 130)
-        .accessibilityLabel("环境：\(name ?? "全部")")
+        .pickerStyle(.inline)
     }
 
     private var statusMenu: some View {
-        Menu(filter.status?.rawValue ?? "状态") {
-            Picker("状态", selection: $filter.status) {
-                Text("所有状态").tag(CatalogStatus?.none)
-                ForEach(CatalogStatus.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-            }
-            .pickerStyle(.inline)
-        }
-        .fixedSize()
-        .accessibilityLabel("状态：\(filter.status?.rawValue ?? "全部")")
+        filterMenu(title: filter.status?.rawValue ?? "状态", active: filter.status != nil) { statusPicker }
+            .accessibilityLabel("状态：\(filter.status?.rawValue ?? "全部")")
     }
 
     private var quickControls: some View {

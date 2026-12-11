@@ -167,9 +167,7 @@ struct GamePresetEditor: View {
     private func save() {
         guard let savedPreset, draft != savedPreset, !savedPresetChanged, !isCheckingRuntime, !isSaving else { return }
         let value = draft
-        let runtimeChanged = value.renderer != savedPreset.renderer || value.sync != savedPreset.sync ||
-            value.frameLimit != savedPreset.frameLimit || value.forceSDR != savedPreset.forceSDR ||
-            value.handleAltTab != savedPreset.handleAltTab
+        let runtimeChanged = value.runtimeParametersDiffer(from: savedPreset)
         isSaving = true
         Task {
             defer { isSaving = false }

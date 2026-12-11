@@ -29,6 +29,8 @@ enum PollingPolicy {
 
     deinit {
         timer?.cancel()
+        sampling?.cancel()
+        directoryRefresh?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 }
