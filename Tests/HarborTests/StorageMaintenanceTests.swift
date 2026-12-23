@@ -383,18 +383,7 @@ final class StorageMaintenanceTests: XCTestCase {
         let engine = URL(fileURLWithPath: live.layout.wineRoot, isDirectory: true)
         try fs.createDirectory(at: engine, withIntermediateDirectories: true)
         let executable = engine.appendingPathComponent("wine64")
-        try fs.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
-        // Sign the disposable executable so macOS permits native process sampling.
-        let sign = Process()
-        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        sign.arguments = ["--force", "--sign", "-", executable.path]
-        try sign.run()
-        sign.waitUntilExit()
-        XCTAssertEqual(sign.terminationStatus, 0)
-        let child = Process()
-        child.executableURL = executable
-        child.arguments = ["15"]
-        try child.run()
+        let child = try startNativeWineFixture(at: executable)
         defer {
             if child.isRunning { child.terminate() }
             child.waitUntilExit()
