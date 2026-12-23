@@ -1,0 +1,21 @@
+name: Harbor
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check package boundaries
+        run: ./script/check_architecture.sh
+      - name: Build and run XCTest suites
+        run: swift test
+      - name: Link the standalone close fixture
+        run: ./script/catalog-window-closer/tests/build-driver.sh "$(swift build --show-bin-path)" "$RUNNER_TEMP/harbor-close-driver"
+      - name: Verify a relocatable preview
+        run: |
+          stage=$(mktemp -d)
+          HARBOR_BUILD_CONFIGURATION=release ./script/build_and_run.sh --build-only "$stage"
+          codesign --verify --deep --strict "$stage/Harbor.app"
+          diff -qr Sources/Harbor/Resources "$stage/Harbor.app/Contents/Resources/Harbor_Harbor.bundle/Resources"

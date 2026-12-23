@@ -81,6 +81,19 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(snapshot.libraries[0].isOnline)
         XCTAssertThrowsError(try LaunchPolicy.validate(game: snapshot.games[0], container: container, preset: .init(), busy: false))
     }
+    func testNativeLibraryConflictsReadTheCurrentManifestOnEveryCheck() throws {
+        let root = try scratch()
+        let manifest = root.appendingPathComponent("libraryfolders.vdf")
+        let library = LibraryRecord(id: "p", containerID: UUID(), windowsPath: "P:", unixPath: root.path,
+                                    drive: "P", mappedTarget: nil, isOnline: true, registeredCount: 0)
+        XCTAssertTrue(SteamScanner.nativeLibraryConflicts([library], manifest: manifest).isEmpty)
+        let vdf = #""libraryfolders" { "0" { "path" "\#(root.path)" } }"#
+        try vdf.write(to: manifest, atomically: true, encoding: .utf8)
+        XCTAssertEqual(SteamScanner.nativeLibraryConflicts([library], manifest: manifest), ["p"])
+        try "malformed".write(to: manifest, atomically: true, encoding: .utf8)
+        XCTAssertTrue(SteamScanner.nativeLibraryConflicts([library], manifest: manifest).isEmpty)
+    }
+
     func testSharedNativeAndWineLibraryIsDetected() {
         let id = UUID()
         let lib = LibraryRecord(id: "shared", containerID: id, windowsPath: "P:\\SteamLibrary", unixPath: "/Volumes/Elements/SteamLibrary", drive: "P", mappedTarget: "/Volumes/Elements", isOnline: true, registeredCount: 1)

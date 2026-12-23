@@ -26,10 +26,16 @@ import UniformTypeIdentifiers
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Sikarugir")
         return panel.runModal() == .OK ? panel.url : nil
     }
-    static func exportText(_ text: String) throws {
+    static func exportText(_ makeText: @escaping @Sendable () -> String) async throws {
         let panel = NSSavePanel(); panel.title = "导出脱敏诊断"
         panel.allowedContentTypes = [.plainText]; panel.nameFieldStringValue = "Harbor-diagnostics.txt"
-        if panel.runModal() == .OK, let url = panel.url { try text.write(to: url, atomically: true, encoding: .utf8) }
+        let response = await withCheckedContinuation { continuation in
+            panel.begin { continuation.resume(returning: $0) }
+        }
+        guard response == .OK, let url = panel.url else { return }
+        try await Task.detached(priority: .userInitiated) {
+            try makeText().write(to: url, atomically: true, encoding: .utf8)
+        }.value
     }
     static func confirm(title: String, message: String, action: String) -> Bool {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = message

@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
+KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="${HARBOR_APP_DIR:?Harbor must provide a container path}"
 CACHE="${HARBOR_CACHE_DIR:?Harbor must provide a cache path}"
 PREFIX="$APP/Contents/SharedSupport/prefix"
@@ -54,8 +54,17 @@ launch_background() {
 }
 
 fetch() {
-  local name="$1" expected="$2" url="$3" target part result
+  local lock="$CACHE/.$1.lock"
+  [ ! -L "$lock" ] || die "缓存锁是符号链接：$lock"
+  # Keep the lock inode so all provisioners waiting on this artifact share one lock.
+  /usr/bin/lockf -k "$lock" /bin/bash -c 'source "$1"; shift; fetch_locked "$@"' \
+    harbor-cache "$KIT_DIR/bootstrap.sh" "$@"
+}
+
+fetch_locked() {
+  local name="$1" expected="$2" url="$3" target part result rejected
   target="$CACHE/$name"; part="$CACHE/$name.part"
+  [ ! -L "$target" ] && [ ! -L "$part" ] || die "缓存文件是符号链接：$name"
   if hash_ok "$target" "$expected"; then say "使用已校验缓存：$name"; return; fi
   if [ -e "$target" ]; then
     die "缓存校验不符：${target}。请移走该文件后重试；不会覆盖或执行它。"
@@ -67,7 +76,8 @@ fetch() {
     --retry 3 --retry-delay 2 --continue-at - --progress-bar --output "$part" "$url" || result=$?
   if [ "$result" = 33 ] || [ "$result" = 36 ]; then
     # Some CDN responses reject byte ranges. Preserve the partial file before restarting.
-    mv "$part" "$part.range-rejected.$(date +%s)"
+    rejected="$(mktemp "$part.range-rejected.XXXXXX")"
+    mv -f "$part" "$rejected"
     /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' \
       --connect-timeout 20 --max-time 3600 --retry 3 --progress-bar --output "$part" "$url" || die "下载失败；可重跑 install。"
   elif [ "$result" -ne 0 ]; then
@@ -130,6 +140,10 @@ prepare() {
   say "容器文件已组装（尚未代表 Steam 安装或游戏运行成功）：$APP"
 }
 
+win32_probe_ready() {
+  LC_ALL=C /usr/bin/grep -aEqx $'HARBOR_WIN32_OK\r?' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null
+}
+
 init_prefix() {
   need_app; need_rosetta
   [ -f "$PREFIX/.harbor-profile-ready" ] && [ -f "$PREFIX/system.reg" ] && return
@@ -146,10 +160,10 @@ init_prefix() {
   [ -f "$PREFIX/system.reg" ] && [ -f "$PREFIX/drive_c/windows/system32/cmd.exe" ] || die '初始化超时。请检查系统提示；文件保留，可重跑 install。'
   launch_background runtime-probe.log WSS-installer "$KIT_DIR/runtime-probe.cmd"
   for ((attempt=0; attempt<30; attempt++)); do
-    if /usr/bin/grep -q 'HARBOR_WIN32_OK' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null; then break; fi
+    if win32_probe_ready; then break; fi
     sleep 2
   done
-  /usr/bin/grep -q 'HARBOR_WIN32_OK' "$PREFIX/drive_c/harbor-ready.txt" 2>/dev/null || die 'Windows 命令启动检查未通过；请查看任务日志，不继续安装程序。'
+  win32_probe_ready || die 'Windows 命令启动检查未通过；请查看任务日志，不继续安装程序。'
   # Wine itself can create host-folder links even when the wrapper option is off.
   # Move only those links in this NEW prefix; never touch their host targets.
   if ! steam_exists; then
@@ -197,17 +211,38 @@ configure_cjk_font() {
   die '中文字体配置未确认完成。请查看日志后重试准备，不要删除容器。'
 }
 
-install_steam() {
-  init_prefix
-  mkdir -p "$CACHE"
+stage_steam_installer() (
+  local installer="$1" directory temporary
+  directory="$(dirname "$installer")"
+  [ ! -L "$directory" ] && [ ! -L "$installer" ] || die 'Steam 安装器暂存位置是符号链接。'
+  if hash_ok "$installer" "$STEAM_SHA"; then return; fi
+  [ ! -e "$installer" ] || die "暂存的 Steam 安装器校验不符：$installer"
+  mkdir -p "$CACHE" "$directory"
   fetch SteamSetup.exe "$STEAM_SHA" 'https://cdn.fastly.steamstatic.com/client/installer/SteamSetup.exe'
+  temporary="$(mktemp "$directory/.SteamSetup.XXXXXX")"
+  trap 'rm -f "$temporary"' EXIT
+  /bin/cp "$CACHE/SteamSetup.exe" "$temporary"
+  hash_ok "$temporary" "$STEAM_SHA" || die 'Steam 安装器副本校验不符。'
+  # Publish an immutable copy beside the managed wrapper. The background installer
+  # can continue to open it after bootstrap releases the shared cache lease.
+  /bin/ln -h "$temporary" "$installer" || true
+  [ ! -L "$installer" ] && hash_ok "$installer" "$STEAM_SHA" || die '无法发布 Steam 安装器副本。'
+)
+
+install_steam() {
+  local installer
+  init_prefix
+  installer="$(dirname "$APP")/.harbor-steam-installer-$STEAM_SHA/SteamSetup.exe"
+  stage_steam_installer "$installer"
   say '即将打开 Valve 原版安装器。请保留默认安装路径，自行完成许可、安装和登录。'
   say '完成后在此 Wine Steam 中安装游戏，并回到 Harbor 刷新游戏库。'
-  launch_background steam-install.log WSS-installer "$CACHE/SteamSetup.exe"
+  launch_background steam-install.log WSS-installer "$installer"
 }
 
-case "${1:-}" in
-  install) prepare; if steam_exists; then say 'Steam.exe 已存在，保留现有安装。'; else install_steam; fi ;;
-  prepare) prepare; install_cjk_font; init_prefix; configure_cjk_font; say '通用 Windows 环境已准备；未下载或安装 Steam。' ;;
-  *) die '内部安装适配器仅支持 install / prepare，请通过 Harbor 界面使用。' ;;
-esac
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case "${1:-}" in
+    install) prepare; if steam_exists; then say 'Steam.exe 已存在，保留现有安装。'; else install_steam; fi ;;
+    prepare) prepare; install_cjk_font; init_prefix; configure_cjk_font; say '通用 Windows 环境已准备；未下载或安装 Steam。' ;;
+    *) die '内部安装适配器仅支持 install / prepare，请通过 Harbor 界面使用。' ;;
+  esac
+fi

@@ -12,10 +12,11 @@ public struct ContainerRecord: Identifiable, Codable, Hashable, Sendable {
     public init(id: UUID = UUID(), name: String, wrapperPath: String, origin: ContainerOrigin = .linked, createdAt: Date = Date()) {
         self.id = id; self.name = name; self.wrapperPath = wrapperPath; self.origin = origin; self.createdAt = createdAt
     }
-    public var prefix: String { wrapperPath + "/Contents/SharedSupport/prefix" }
-    public var launcher: String { wrapperPath + "/Contents/MacOS/launcher" }
-    public var steamRoot: String { prefix + "/drive_c/Program Files (x86)/Steam" }
-    public var steamExecutable: String { steamRoot + "/Steam.exe" }
+    package var layout: WrapperLayout { WrapperLayout(wrapperPath: wrapperPath) }
+    public var prefix: String { layout.prefix }
+    public var launcher: String { layout.launcher }
+    public var steamRoot: String { layout.steamRoot }
+    public var steamExecutable: String { layout.steamExecutable }
     public var displayOrigin: String { origin == .linked ? "只读接入" : "Harbor 托管" }
     public var preparesSteam: Bool { purpose != .applications }
 }
@@ -86,6 +87,35 @@ public struct ActivityRecord: Identifiable, Codable, Sendable {
     public var log: String = ""
     public var launch: LaunchProgress?
     public init(title: String, detail: String = "", state: TaskState = .running) { self.title = title; self.detail = detail; self.state = state }
+
+    package mutating func applyLaunchSnapshot(_ progress: LaunchProgress) {
+        launch = progress
+        detail = progress.heading + "。" + progress.explanation
+        switch progress.outcome {
+        case .failed:
+            state = .failed
+        case .windowDetected:
+            state = .succeeded
+        case .exited where progress.isStandalone:
+            state = .succeeded
+        case .pending, .stopped, .exited:
+            state = .requested
+        }
+    }
+
+    package mutating func recordTaskExit(_ status: Int32, requested: Bool, success: String) {
+        if status == 0 {
+            state = requested ? .requested : .succeeded
+            detail = success
+        } else {
+            state = .failed
+            detail = "任务未完成（退出码 \(status)）。原文件保留，可查看日志后重试。"
+        }
+    }
+
+    package mutating func markRequestSubmitted() {
+        if state == .running { state = .requested }
+    }
 }
 public struct AppState: Codable, Sendable {
     public var schema: Int = 1
@@ -96,8 +126,36 @@ public struct AppState: Codable, Sendable {
     public var bindings: [DriveBinding] = []
     public var activity: [ActivityRecord] = []
     // Optional so states written before standalone applications remain readable.
+    public var contentKinds: [String: CatalogKind]?
     public var applications: [WindowsApplication]?
+    public var lastLaunchedAt: [String: Date]?
     public init() {}
+
+    package mutating func prependActivity(_ record: ActivityRecord) {
+        activity.insert(record, at: 0)
+        if activity.count > 80 { activity.removeLast(activity.count - 80) }
+    }
+
+    package mutating func beginTaskActivity(title: String, reusing activityID: UUID?) -> UUID {
+        // An existing request keeps its identity even after its history row is evicted.
+        if let activityID { return activityID }
+        let record = ActivityRecord(title: title, detail: "正在执行…")
+        prependActivity(record)
+        return record.id
+    }
+
+    package mutating func interruptActivities() {
+        for index in activity.indices {
+            if activity[index].state == .running {
+                activity[index].state = .failed
+                activity[index].detail = "上次会话未记录任务结束。已下载文件保留，请检查后重试；不会自动重建容器。"
+            }
+            if activity[index].launch?.isPending == true {
+                activity[index].launch?.stop(at: Date())
+                activity[index].detail = "Harbor 上次会话已结束，旧启动请求未自动重发。"
+            }
+        }
+    }
 }
 
 public enum HarborError: LocalizedError {

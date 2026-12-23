@@ -23,7 +23,7 @@ public struct TransferProgress: Codable, Equatable, Sendable {
     public var fraction: Double { total > 0 ? min(1, max(0, Double(completed) / Double(total))) : 0 }
     public init(completed: Int64, total: Int64, recordedAt: Date) { self.completed = completed; self.total = total; self.recordedAt = recordedAt }
 }
-public struct LaunchEvidence: Sendable {
+public struct LaunchEvidence: Equatable, Sendable {
     public var runtimeRunning = false
     public var steamPID: Int32?
     public var steamWindowPID: Int32?
@@ -116,6 +116,45 @@ public struct LaunchProgress: Identifiable, Codable, Equatable, Sendable {
     public mutating func checkedFiles(at now: Date) { completed.insert(.files); lastChangeAt = now }
     public mutating func fail(_ reason: String, at now: Date) { outcome = .failed; failure = reason; endedAt = now; lastChangeAt = now }
     public mutating func stop(at now: Date) { outcome = .stopped; endedAt = now; lastChangeAt = now }
+
+    // History keeps the transfer timestamp from its last meaningful snapshot.
+    // A new sample or manifest timestamp alone does not trigger a save.
+    package func hasSnapshotChanges(since previous: LaunchProgress) -> Bool {
+        if completed != previous.completed || outcome != previous.outcome || connection != previous.connection { return true }
+        if targetPID != previous.targetPID || steamPID != previous.steamPID { return true }
+        if transfer?.completed != previous.transfer?.completed { return true }
+        return transfer?.total != previous.transfer?.total
+    }
+
+    package func launcherExitFailure(_ status: Int32) -> String? {
+        guard status != 0, isPending else { return nil }
+        return "启动器退出（\(status)）。可查看 Steam 提示或诊断；不会自动重启。"
+    }
+
+    package enum SteamProbeAction {
+        case focusExisting
+        case dispatch
+    }
+
+    package func actionAfterSteamProbe(_ evidence: LaunchEvidence?) -> SteamProbeAction? {
+        if isObservedRunning { return .focusExisting }
+        guard isPending else { return nil }
+        if appID != nil, evidence?.gamePID != nil { return .focusExisting }
+        return .dispatch
+    }
+
+    package enum StandaloneProbeAction {
+        case focusExisting(LaunchEvidence)
+        case dispatch
+        case refuseDispatch
+    }
+
+    package func actionAfterStandaloneProbe(_ evidence: LaunchEvidence?, isWorking: Bool) -> StandaloneProbeAction? {
+        guard isPending else { return nil }
+        if !isInstaller, let evidence, evidence.gamePID != nil { return .focusExisting(evidence) }
+        return isWorking ? .refuseDispatch : .dispatch
+    }
+
     public mutating func observe(_ evidence: LaunchEvidence, at now: Date) {
         guard outcome == .pending || outcome == .windowDetected else { return }
         let oldCompleted = completed, oldConnection = connection, oldTransfer = transfer

@@ -1,6 +1,8 @@
 import Foundation
 
-enum AppPaths {
+struct AppPaths: Sendable {
+    let dataRoot: URL
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版" }
     static var root: URL {
         let arguments = ProcessInfo.processInfo.arguments
         if let index = arguments.firstIndex(of: "--data-root"), arguments.count > index + 1, arguments[index + 1].hasPrefix("/") {
@@ -8,14 +10,29 @@ enum AppPaths {
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Harbor")
     }
-    static var containers: URL { root.appendingPathComponent("Containers") }
-    static var cache: URL { root.appendingPathComponent("Cache") }
-    static var requests: URL { root.appendingPathComponent("LaunchRequests") }
-    static var backups: URL { root.appendingPathComponent("ConfigurationBackups") }
-    // Resolve the shipped resource bundle, never SwiftPM's absolute build-cache fallback.
-    static var bootstrap: URL? {
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent("Harbor_Harbor.bundle"), let bundle = Bundle(url: url) else { return nil }
-        return bundle.url(forResource: "bootstrap", withExtension: "sh", subdirectory: "Resources")
+    var containers: URL { dataRoot.appendingPathComponent("Containers") }
+    var cache: URL { dataRoot.appendingPathComponent("Cache") }
+    var requests: URL { dataRoot.appendingPathComponent("LaunchRequests") }
+    var backups: URL { dataRoot.appendingPathComponent("ConfigurationBackups") }
+}
+
+enum ShippedResource: String, CaseIterable {
+    case bootstrap = "bootstrap.sh"
+    case displayProbe = "nier-display-probe.cs"
+    case steamLibraryPrewarm = "steam-library-prewarm.exe"
+    case windowCloser = "catalog-window-close.exe"
+
+    func url(in application: Bundle = .main) -> URL? {
+        var roots = [application.resourceURL]
+        // The standalone close fixture places its bundle beside its driver.
+        if self == .windowCloser { roots.append(application.executableURL?.deletingLastPathComponent()) }
+        for root in roots.compactMap({ $0 }) {
+            let packageURL = root.appendingPathComponent("Harbor_Harbor.bundle")
+            if let file = Bundle(url: packageURL)?.url(forResource: rawValue, withExtension: nil, subdirectory: "Resources") {
+                return file
+            }
+        }
+        return nil
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct StateStore {
+public struct StateStore: Sendable {
     public let root: URL
     public init(root: URL) { self.root = root }
     public var stateURL: URL { root.appendingPathComponent("state.json") }
