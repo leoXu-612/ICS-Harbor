@@ -22,7 +22,7 @@ struct GamePresetEditor: View {
         savedPreset.map { $0 != model.preset(game.id) } ?? false
     }
     private var effectiveRenderer: String {
-        if draft.renderer != .inherit { return draft.renderer.title }
+        if draft.sessionRenderer != .inherit { return draft.sessionRenderer.title }
         return container.map { model.originalRenderer($0) } ?? "待确认"
     }
     private var validation: String? {
@@ -60,11 +60,27 @@ struct GamePresetEditor: View {
                         Label("原始参数可恢复 · 修改前另存备份", systemImage: "checkmark.shield").font(.caption).foregroundStyle(CDSColor.signal)
                     }
                 }
+                if game.appID == LaunchPolicy.unbeatableAppID {
+                    Section("UNBEATABLE") {
+                        if container?.origin == .managed {
+                            Toggle("存档兼容模式", isOn: Binding(
+                                get: { draft.usesUnbeatableEngine },
+                                set: { draft.unbeatableCompatibility = $0 }
+                            ))
+                            Text("启用后从 Harbor 启动，首次下载约 160 MiB。当前会话使用 WS11、DXMT 和 Direct3D 11。退出 Steam 和其他程序后，冷启动其他游戏或应用时自动恢复原引擎。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("存档兼容模式需要 Harbor 托管环境。关联环境保留原引擎。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("显示与性能") {
                     Picker("图形后端", selection: $draft.renderer) {
                         ForEach(Renderer.allCases) { Text($0.title).tag($0) }
-                    }.disabled(!allowed)
-                    Text(draft.renderer.subtitle).font(.caption).foregroundStyle(.secondary)
+                    }.disabled(!allowed || draft.usesUnbeatableEngine)
+                    Text(draft.usesUnbeatableEngine ? "已保留原图形后端，关闭兼容模式后恢复。" : draft.renderer.subtitle)
+                        .font(.caption).foregroundStyle(.secondary)
                     LabeledContent("有效后端", value: effectiveRenderer)
                     Picker("DXMT 帧率上限", selection: $draft.frameLimit) {
                         ForEach(FrameLimit.allCases) { Text($0.title).tag($0) }

@@ -1,6 +1,7 @@
 import Foundation
 
 public enum LaunchPolicy {
+    package static let unbeatableAppID = "2240620"
     package static func validateStandaloneRuntime(_ container: ContainerRecord, installing: Bool) throws {
         let info = RuntimeInfo.read(container)
         guard container.layout.hasExecutableLauncher, installing ? info.applicationReady : info.initialized else {
@@ -18,6 +19,9 @@ public enum LaunchPolicy {
         guard SteamScanner.isAppID(game.appID) else { throw HarborError.invalid("Steam App ID 不合法。") }
         guard game.containerID == container.id else { throw HarborError.invalid("游戏与容器不匹配。") }
         guard game.availability == .ready else { throw HarborError.unavailable("\(game.availability.title)。请先连接游戏磁盘并在 Steam 确认安装状态。") }
+        if preset.usesUnbeatableEngine && (game.appID != unbeatableAppID || container.origin != .managed) {
+            throw HarborError.protected("兼容引擎仅用于 Harbor 托管环境中的 Steam 版 UNBEATABLE。")
+        }
         if preset.modifiesRuntime {
             guard RuntimeControl.canCustomize(container, linkedAuthorized: linkedAuthorized) else { throw HarborError.protected("此游戏关联的是外部容器。请先允许并备份图形参数管理，或继续继承原始配置。") }
             guard !busy else { throw HarborError.protected("此容器仍有后台进程。先在游戏内保存并退出 Steam，再应用预设。Harbor 不会中断正在运行的游戏。") }
@@ -47,9 +51,9 @@ public enum LaunchPolicy {
     private static func applying(_ preset: GamePreset, to dictionary: [String: Any],
                                  environment: [String: String]) -> [String: Any] {
         var result = dictionary
-        if preset.renderer != .inherit {
-            result["D3DMETAL"] = preset.renderer == .d3dmetal ? 1 : 0
-            result["DXVK"] = preset.renderer == .dxvk ? 1 : 0
+        if preset.sessionRenderer != .inherit {
+            result["D3DMETAL"] = preset.sessionRenderer == .d3dmetal ? 1 : 0
+            result["DXVK"] = preset.sessionRenderer == .dxvk ? 1 : 0
         }
         if preset.sync != .inherit {
             result["WINEESYNC"] = preset.sync == .enabled || preset.sync == .esync ? 1 : 0

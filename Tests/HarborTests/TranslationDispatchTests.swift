@@ -84,6 +84,130 @@ final class TranslationDispatchTests: XCTestCase {
         await model.finishSession()
     }
 
+    @MainActor
+    func testUnbeatableDispatchSwitchesEngineAndColdSteamRestoresIt() async throws {
+        let fixture = try makeFixture(unbeatable: true)
+        let model = fixture.model
+        let container = fixture.container
+        let prefix = URL(fileURLWithPath: container.prefix)
+        let marker = prefix.appendingPathComponent("keep-me")
+        try Data("unchanged".utf8).write(to: marker)
+        let original = try FileManager.default.attributesOfItem(atPath: container.layout.wineRoot)[.systemFileNumber] as? NSNumber
+        model.launchGame(fixture.game)
+        let id = try XCTUnwrap(model.pendingLaunch(in: container.id)?.id)
+        let launch = try await settledLaunch(id, in: model)
+        XCTAssertEqual(launch.outcome, .pending, launch.failure ?? "Expected a submitted launch")
+        XCTAssertTrue(try String(contentsOf: requestURL(id, paths: model.paths), encoding: .utf8)
+            .contains("-applaunch 2240620 -force-d3d11"))
+        XCTAssertEqual(RuntimeInfo.read(container).engine, "wine sikarugir 11.0 (revision 0)")
+        XCTAssertEqual(try readPlist(container)["D3DMETAL"] as? Int, 0)
+        XCTAssertEqual(try fixture.store.load().presets[fixture.game.id]?.renderer, .d3dmetal)
+        model.stopTracking(id)
+        try AppModel.prepareSteamLaunch(container, game: nil, preset: GamePreset(), backupRoot: model.paths.backups, bindings: [])
+        XCTAssertEqual(RuntimeInfo.read(container).engine, "wine sikarugir 11.0 (revision 1)")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: container.layout.wineRoot)[.systemFileNumber] as? NSNumber, original)
+        XCTAssertEqual(try Data(contentsOf: marker), Data("unchanged".utf8))
+        await model.finishSession()
+    }
+
+    @MainActor
+    func testUnbeatableRejectsBusyForeignAndRedirectedEngineSlots() async throws {
+        let fixture = try makeFixture(unbeatable: true)
+        let engines = UnbeatableEngine(fixture.container)
+        XCTAssertFalse(try engines.needsPreparation())
+        XCTAssertThrowsError(try engines.select(compatibility: true) { throw HarborError.protected("Busy") })
+        let marker = engines.standby.appendingPathComponent(".harbor-unbeatable")
+        try UUID().uuidString.write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try engines.select(compatibility: true) { XCTFail("Foreign engine admitted") })
+        try fixture.container.id.uuidString.write(to: marker, atomically: true, encoding: .utf8)
+        let other = engines.standby.deletingLastPathComponent().appendingPathComponent("Other")
+        try FileManager.default.moveItem(at: engines.standby, to: other)
+        XCTAssertTrue(try engines.needsPreparation())
+        try FileManager.default.createSymbolicLink(at: engines.standby, withDestinationURL: other)
+        XCTAssertThrowsError(try engines.select(compatibility: true) { XCTFail("Redirected engine admitted") })
+        XCTAssertEqual(RuntimeInfo.read(fixture.container).engine, "wine sikarugir 11.0 (revision 1)")
+        await fixture.model.finishSession()
+    }
+
+    @MainActor
+    func testUnbeatableRecoversAfterRestartAndRollsBackOnPlistFailure() async throws {
+        let fixture = try makeFixture(unbeatable: true)
+        let container = fixture.container
+        let engines = UnbeatableEngine(container)
+        XCTAssertTrue(try engines.select(compatibility: true) {})
+        XCTAssertFalse(try UnbeatableEngine(container).needsPreparation())
+        XCTAssertFalse(try UnbeatableEngine(container).select(compatibility: true) { XCTFail("Already active") })
+        XCTAssertThrowsError(try UnbeatableEngine(container).select(compatibility: false) { throw HarborError.protected("Busy") })
+        XCTAssertEqual(RuntimeInfo.read(container).engine, "wine sikarugir 11.0 (revision 0)")
+        XCTAssertTrue(try UnbeatableEngine(container).select(compatibility: false) {})
+
+        let corrupt = Data("invalid plist".utf8)
+        try corrupt.write(to: container.layout.infoPlist)
+        let preset = fixture.model.preset(fixture.game.id)
+        XCTAssertThrowsError(try RuntimeMaintenance.applyGraphics(preset, container: container, backupRoot: fixture.model.paths.backups))
+        XCTAssertEqual(RuntimeInfo.read(container).engine, "wine sikarugir 11.0 (revision 1)")
+        XCTAssertEqual(try Data(contentsOf: container.layout.infoPlist), corrupt)
+        await fixture.model.finishSession()
+    }
+
+    @MainActor
+    func testUnbeatableMissingDXMTFailsBeforeSwappingOrDispatching() async throws {
+        let fixture = try makeFixture(unbeatable: true)
+        let library = rendererDirectory(fixture.container, "x86_64-windows").appendingPathComponent("d3d11.dll")
+        try FileManager.default.removeItem(at: library)
+        let model = fixture.model
+        model.launchGame(fixture.game)
+        let id = try XCTUnwrap(model.pendingLaunch(in: fixture.container.id)?.id)
+        let launch = try await settledLaunch(id, in: model)
+        XCTAssertEqual(launch.outcome, .failed)
+        XCTAssertTrue(launch.failure?.contains("DXMT") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: requestURL(id, paths: model.paths).path))
+        XCTAssertEqual(RuntimeInfo.read(fixture.container).engine, "wine sikarugir 11.0 (revision 1)")
+        await model.finishSession()
+    }
+
+    @MainActor
+    func testUnbeatableOptOutRestoresSavedBackendAndNormalSteamArguments() async throws {
+        let fixture = try makeFixture(unbeatable: true)
+        let model = fixture.model
+        let container = fixture.container
+        try UnbeatableEngine(container).select(compatibility: true) {}
+        var preset = model.preset(fixture.game.id)
+        preset.unbeatableCompatibility = false
+        let saved = await model.savePreset(preset, for: fixture.game)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try fixture.store.load().presets[fixture.game.id]?.unbeatableCompatibility, false)
+        model.launchGame(fixture.game)
+        let id = try XCTUnwrap(model.pendingLaunch(in: container.id)?.id)
+        let launch = try await settledLaunch(id, in: model)
+        XCTAssertEqual(launch.outcome, .pending, launch.failure ?? "Expected a submitted launch")
+        let request = try String(contentsOf: requestURL(id, paths: model.paths), encoding: .utf8)
+        XCTAssertTrue(request.contains("-applaunch 2240620"))
+        XCTAssertFalse(request.contains("-force-d3d11"))
+        XCTAssertEqual(RuntimeInfo.read(container).engine, "wine sikarugir 11.0 (revision 1)")
+        XCTAssertEqual(try readPlist(container)["D3DMETAL"] as? Int, 1)
+        model.stopTracking(id)
+        await model.finishSession()
+    }
+
+    @MainActor
+    func testEnginePreparationReleasesItsChildBeforeSteamUsesTheSameLaunch() async throws {
+        let registry = TaskRegistry()
+        let id = UUID()
+        let owner = try XCTUnwrap(registry.acquire(in: UUID(), id: id, title: "Game"))
+        let engine = try XCTUnwrap(registry.reserveSpawn(activityID: id, title: "WS11", requestName: nil, locksScope: true, for: owner))
+        XCTAssertTrue(engine.commit())
+        XCTAssertFalse(registry.canSpawn(for: owner, activityID: id))
+        engine.publishSubmission()
+        XCTAssertTrue(registry.finishSpawn(engine, activityID: id, owner: owner))
+        XCTAssertTrue(registry.canSpawn(for: owner, activityID: id))
+        let steam = try XCTUnwrap(registry.reserveSpawn(activityID: id, title: "Steam", requestName: "game.vbs", locksScope: false, for: owner))
+        XCTAssertFalse(registry.finishSpawn(engine, activityID: id, owner: owner))
+        XCTAssertTrue(registry.protectedRequestNames.contains("game.vbs"))
+        XCTAssertTrue(registry.finishSpawn(steam, activityID: id, owner: owner))
+        registry.release(owner)
+    }
+
     private struct Fixture {
         let model: AppModel
         let store: StateStore
@@ -93,7 +217,7 @@ final class TranslationDispatchTests: XCTestCase {
     }
 
     @MainActor
-    private func makeFixture() throws -> Fixture {
+    private func makeFixture(unbeatable: Bool = false) throws -> Fixture {
         let fm = FileManager.default
         // The shader-cache opener rejects symlinks, including macOS's /var alias.
         let physical = try XCTUnwrap(realpath(fm.temporaryDirectory.path, nil))
@@ -101,10 +225,10 @@ final class TranslationDispatchTests: XCTestCase {
         let temporary = URL(fileURLWithPath: String(cString: physical))
         let root = temporary.appendingPathComponent("Harbor Translation " + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        addTeardownBlock { try fm.removeItem(at: root) }
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let store = StateStore(root: root.appendingPathComponent("Data"))
         let container = ContainerRecord(name: "Translation fixture", wrapperPath: root.appendingPathComponent("Fixture.app").path,
-                                        origin: .linked)
+                                        origin: unbeatable ? .managed : .linked)
         let launcher = URL(fileURLWithPath: container.launcher)
         let devices = URL(fileURLWithPath: container.layout.dosDevices)
         let drive = URL(fileURLWithPath: container.layout.driveC)
@@ -121,8 +245,9 @@ final class TranslationDispatchTests: XCTestCase {
 
         let folders = #" "libraryfolders" { "0" { "path" "C:\\Program Files (x86)\\Steam" } } "#
         try folders.write(to: steamapps.appendingPathComponent("libraryfolders.vdf"), atomically: true, encoding: .utf8)
-        let manifest = #" "AppState" { "appid" "42" "name" "Fixture Game" "installdir" "Fixture Game" "StateFlags" "4" } "#
-        try manifest.write(to: steamapps.appendingPathComponent("appmanifest_42.acf"), atomically: true, encoding: .utf8)
+        let appID = unbeatable ? "2240620" : "42"
+        let manifest = #" "AppState" { "appid" "\#(appID)" "name" "Fixture Game" "installdir" "Fixture Game" "StateFlags" "4" } "#
+        try manifest.write(to: steamapps.appendingPathComponent("appmanifest_\(appID).acf"), atomically: true, encoding: .utf8)
         let game = try XCTUnwrap(SteamScanner.scan(container).games.first)
         XCTAssertEqual(game.availability, .ready)
 
@@ -140,6 +265,25 @@ final class TranslationDispatchTests: XCTestCase {
         preset.dxmtShaderCache = .enabled
         preset.dxmtLogLevel = .none
         preset.logging = .silent
+        if unbeatable {
+            try container.id.uuidString.write(toFile: container.layout.managedMarker, atomically: true, encoding: .utf8)
+            try original.write(to: container.layout.managedBaseline)
+            let support = URL(fileURLWithPath: container.layout.wineRoot).deletingLastPathComponent()
+            for (name, revision) in [("wine", 1), ("harbor-wine-alternate", 0)] {
+                let engine = support.appendingPathComponent(name)
+                try fm.createDirectory(at: engine.appendingPathComponent("bin"), withIntermediateDirectories: true)
+                for tool in ["wine", "wineserver"] {
+                    try Data("fixture".utf8).write(to: engine.appendingPathComponent("bin/" + tool))
+                    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.appendingPathComponent("bin/" + tool).path)
+                }
+                try "wine sikarugir 11.0 (revision \(revision))".write(to: engine.appendingPathComponent("version"), atomically: true, encoding: .utf8)
+                if revision == 0 {
+                    try container.id.uuidString.write(to: engine.appendingPathComponent(".harbor-unbeatable"), atomically: true, encoding: .utf8)
+                    try Data().write(to: engine.appendingPathComponent("no_d3dmetal"))
+                }
+            }
+            preset = try JSONDecoder().decode(GamePreset.self, from: Data(#"{"renderer":"d3dmetal","unbeatableCompatibility":true}"#.utf8))
+        }
         var state = AppState()
         state.containers = [container]
         state.presets[game.id] = preset

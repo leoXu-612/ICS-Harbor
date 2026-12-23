@@ -283,7 +283,7 @@ import Observation
     func restoreRuntimeParameters(_ container: ContainerRecord) {
         Task {
             await withMaintenance(in: container, unavailable: "请先完成当前环境的任务。") { model, _ in
-                guard Panels.confirm(title: "恢复原始图形参数？", message: "只恢复 Harbor 管理的参数，保留其他现有配置。请先正常退出此环境中的 Windows 程序；已保存的逐游戏预设仍保留，下一次启动游戏时可能再次应用。", action: "恢复原始参数") else { return }
+                guard Panels.confirm(title: "恢复原始图形参数？", message: "请先正常退出此环境中的 Windows 程序。Harbor 会恢复原始图形参数。如果正在使用 UNBEATABLE 兼容引擎，也会切回原引擎。已保存的逐游戏预设会在下次启动时重新应用。", action: "恢复原始参数") else { return }
                 let root = self.paths.backups
                 try await Task.detached(priority: .userInitiated) {
                     try RuntimeMaintenance.applyGraphics(.init(), container: container, backupRoot: root)
@@ -385,6 +385,9 @@ import Observation
                         throw HarborError.unavailable("安装资源包缺失，请重新解压或构建 Harbor。未修改容器。")
                     }
                     try RuntimeMaintenance.requireIdle(container, message: "此容器还有后台进程。请先完成或关闭其 Steam 安装器，再重试准备任务。")
+                    try UnbeatableEngine(container).select(compatibility: false) {
+                        try RuntimeMaintenance.requireIdle(container, message: "请先退出运行中的 Wine 程序，再恢复原引擎。")
+                    }
                     return bootstrap
                 }.value
                 var env = ProcessInfo.processInfo.environment
@@ -432,13 +435,17 @@ import Observation
     }
     func dispatchLaunch(container: ContainerRecord, game: GameRecord?, activityID: UUID, owner: TaskOwner,
                         target: LaunchProbeTarget, runtimeEnvironment: [String: String],
+                        unbeatableCompatibility: Bool = false,
                         authorized: @escaping @MainActor @Sendable () -> Bool) async {
         guard taskRegistry.owns(owner), owner.containerID == container.id, owner.id == activityID,
               authorized() else { return }
         do {
             let requests = paths.requests
             let command = try await Task.detached(priority: .userInitiated) {
-                try SteamClientCommand.command(game.map { .game($0.appID) } ?? .open, in: container, requestID: activityID, requests: requests)
+                let action: SteamClientCommand.Action = game.map {
+                    unbeatableCompatibility && $0.appID == LaunchPolicy.unbeatableAppID ? .unbeatableD3D11 : .game($0.appID)
+                } ?? .open
+                return try SteamClientCommand.command(action, in: container, requestID: activityID, requests: requests)
             }.value
             guard authorized() else {
                 if launchProgress[activityID]?.isPending == true {

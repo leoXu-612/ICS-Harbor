@@ -83,6 +83,10 @@ public enum LaunchWaitThreshold: Int, Codable, CaseIterable, Identifiable, Senda
 
 public struct GamePreset: Codable, Equatable, Sendable {
     public var renderer: Renderer = .inherit
+    // nil means a pre-existing preset whose owner has not chosen a mode yet.
+    public var unbeatableCompatibility: Bool?
+    package var usesUnbeatableEngine: Bool { unbeatableCompatibility == true }
+    package var sessionRenderer: Renderer { usesUnbeatableEngine ? .dxmt : renderer }
     public var sync: SyncMode = .inherit
     public var hud: ParameterOverride = .inherit
     public var logging: WineLogLevel = .inherit
@@ -106,15 +110,17 @@ public struct GamePreset: Codable, Equatable, Sendable {
         frameLimit != .inherit || forceSDR != .inherit || handleAltTab != .inherit
             || metalFXScale != .inherit || dxmtShaderCache != .inherit || dxmtLogLevel != .inherit
     }
-    public var modifiesRuntime: Bool { renderer != .inherit || sync != .inherit || hud != .inherit || logging != .inherit || hasDXMTOverrides }
+    public var modifiesRuntime: Bool { sessionRenderer != .inherit || sync != .inherit || hud != .inherit || logging != .inherit || hasDXMTOverrides }
     public func runtimeParametersDiffer(from other: GamePreset) -> Bool {
-        renderer != other.renderer || sync != other.sync || hud != other.hud || logging != other.logging
+        renderer != other.renderer || usesUnbeatableEngine != other.usesUnbeatableEngine
+            || sync != other.sync || hud != other.hud || logging != other.logging
             || frameLimit != other.frameLimit || forceSDR != other.forceSDR || handleAltTab != other.handleAltTab
             || metalFXScale != other.metalFXScale || dxmtShaderCache != other.dxmtShaderCache || dxmtLogLevel != other.dxmtLogLevel
     }
     public var summary: String {
         var parts: [String] = []
-        if renderer != .inherit { parts.append(renderer.title) }
+        if usesUnbeatableEngine { parts.append("WS11 · DXMT · D3D11") }
+        else if renderer != .inherit { parts.append(renderer.title) }
         if metalFXScale != .inherit { parts.append("MetalFX \(metalFXScale.title)") }
         if frameLimit != .inherit { parts.append(frameLimit.title) }
         if sync != .inherit { parts.append(sync == .enabled ? "双同步" : sync == .msync ? "M-Sync" : sync == .esync ? "E-Sync" : "同步关闭") }
@@ -175,12 +181,14 @@ public struct GamePreset: Codable, Equatable, Sendable {
         return env
     }
     enum CodingKeys: String, CodingKey {
+        case unbeatableCompatibility
         case renderer, sync, metalHUD, hud, logging, frameLimit, forceSDR, handleAltTab
         case metalFXScale, dxmtShaderCache, dxmtLogLevel, showProgress, focusOnWindow, waitThreshold
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         renderer = try c.decodeIfPresent(Renderer.self, forKey: .renderer) ?? .inherit
+        unbeatableCompatibility = try c.decodeIfPresent(Bool.self, forKey: .unbeatableCompatibility)
         sync = try c.decodeIfPresent(SyncMode.self, forKey: .sync) ?? .inherit
         hud = try c.decodeIfPresent(ParameterOverride.self, forKey: .hud) ?? ((try c.decodeIfPresent(Bool.self, forKey: .metalHUD) ?? false) ? .enabled : .inherit)
         logging = try c.decodeIfPresent(WineLogLevel.self, forKey: .logging) ?? .inherit
@@ -197,6 +205,7 @@ public struct GamePreset: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(renderer, forKey: .renderer); try c.encode(sync, forKey: .sync)
+        try c.encodeIfPresent(unbeatableCompatibility, forKey: .unbeatableCompatibility)
         try c.encode(hud, forKey: .hud); try c.encode(hud == .enabled, forKey: .metalHUD)
         try c.encode(logging, forKey: .logging); try c.encode(frameLimit, forKey: .frameLimit)
         try c.encode(forceSDR, forKey: .forceSDR); try c.encode(handleAltTab, forKey: .handleAltTab)

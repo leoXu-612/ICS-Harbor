@@ -51,10 +51,20 @@ enum RuntimeMaintenance {
 
     static func applyGraphics(_ preset: GamePreset, container: ContainerRecord, backupRoot: URL,
                               leaveBusyConfiguration: Bool = false, shaderCacheDirectory: URL? = nil) throws {
-        try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, shaderCacheDirectory: shaderCacheDirectory) {
-            if leaveBusyConfiguration { return !isBusyForGraphics(container) }
-            try requireIdle(container, message: "切换或恢复预设需要先结束这个容器。运行中的环境未被修改。")
-            return true
+        let engines = UnbeatableEngine(container)
+        func checkIdle() throws {
+            try requireIdle(container, message: "切换兼容引擎前请先正常退出此环境中的 Steam 及其他 Windows 程序。")
+        }
+        let switched = try engines.select(compatibility: preset.usesUnbeatableEngine, requireIdle: checkIdle)
+        do {
+            try LaunchPolicy.apply(preset, container: container, backupRoot: backupRoot, shaderCacheDirectory: shaderCacheDirectory) {
+                if leaveBusyConfiguration && !switched { return !isBusyForGraphics(container) }
+                try requireIdle(container, message: "切换或恢复预设需要先结束这个容器。运行中的环境未被修改。")
+                return true
+            }
+        } catch {
+            if switched { try engines.select(compatibility: !preset.usesUnbeatableEngine, requireIdle: checkIdle) }
+            throw error
         }
     }
 
