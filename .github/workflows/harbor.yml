@@ -4,7 +4,8 @@ permissions:
   contents: read
 jobs:
   macos:
-    runs-on: macos-26
+    # Keep XCTest running when the hosted arm64 pool cannot assign a runner.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Check package boundaries
@@ -19,3 +20,9 @@ jobs:
           HARBOR_BUILD_CONFIGURATION=release ./script/build_and_run.sh --build-only "$stage"
           codesign --verify --deep --strict "$stage/Harbor.app"
           diff -qr Sources/Harbor/Resources "$stage/Harbor.app/Contents/Resources/Harbor_Harbor.bundle/Resources"
+      - name: Cross-build and verify the Apple Silicon release
+        run: |
+          swift build -c release --triple arm64-apple-macosx14.0
+          bin=$(swift build -c release --triple arm64-apple-macosx14.0 --show-bin-path)
+          lipo "$bin/Harbor" -verify_arch arm64
+          diff -qr Sources/Harbor/Resources "$bin/Harbor_Harbor.bundle/Resources"
