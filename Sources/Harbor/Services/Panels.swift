@@ -2,6 +2,26 @@ import AppKit
 import UniformTypeIdentifiers
 
 @MainActor enum Panels {
+    static func chooseUnbeatableCompatibility() -> Bool? {
+        let alert = NSAlert()
+        alert.messageText = "为 UNBEATABLE 启用存档兼容模式？"
+        alert.informativeText = """
+        如果游戏卡在加载画面，兼容模式会改用 WS11 和 DXMT，并指定 Direct3D 11。首次需要下载约 160 MiB 的 Sikarugir 引擎。
+
+        请先正常退出此环境中的 Steam 和其他程序。整个 Wine 会话使用同一引擎。下次从 Harbor 冷启动其他游戏、应用或 Steam 时会切回原引擎。游戏文件和存档保持原位。
+
+        选择会保存在此游戏的「启动选项」中，可随时更改。
+        """
+        alert.addButton(withTitle: "启用并启动")
+        alert.addButton(withTitle: "按原设置启动")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return true
+        case .alertSecondButtonReturn: return false
+        default: return nil
+        }
+    }
+
     static func chooseWindowsFile(installer: Bool, directory: URL? = nil) -> URL? {
         let panel = NSOpenPanel()
         panel.title = installer ? "选择 Windows 安装包" : "选择已安装或便携版 EXE"

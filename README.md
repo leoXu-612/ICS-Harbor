@@ -2,7 +2,7 @@
 
 A native macOS manager for Windows applications and Steam games, powered by Wine.
 
-ICS-Harbor 是 ICS 系列的原生 macOS Windows 应用与 Steam 游戏管理器。Harbor 意为“港湾”，沿用已有帆船标识与应用名称。0.6.3 是可在本机运行的开发预览，不是已公证的公开正式发行版。
+ICS-Harbor 是 ICS 系列的原生 macOS Windows 应用与 Steam 游戏管理器。Harbor 意为“港湾”，沿用已有帆船标识与应用名称。当前版本为 0.6.4 开发预览（build 26），使用本地签名，未经 Apple 公证。
 
 仓库与项目名称为 **ICS-Harbor**；应用仍为 `Harbor.app`，现有数据目录、Bundle ID 和容器路径不变，不因项目命名而迁移用户数据。
 
@@ -41,6 +41,18 @@ Windows 应用列表会在名称旁显示 EXE 自带图标。图标在后台从�
 3. 在该容器的 Steam 中安装游戏，然后回到 Harbor 刷新。点游戏卡片，选择“启动游戏”。封面只读取本机 Steam 缓存；没有封面时显示占位图。
 4. 外置盘在“运行环境”检查。确认绑定后，Harbor 保存卷 UUID，并在重连、启动或定时刷新时补回缺失的 Wine 盘符，不覆盖已有不同映射（包括失效链接）。未绑定的旧映射不会自动接管；首次需要绑定一次。**盘符映射与 Steam 库登记是两个步骤**，后者仍需在 Wine Steam 的设置中确认。macOS 若弹出外置盘访问确认，请本人允许 Harbor 访问所选磁盘；无需完整磁盘访问权限。若 Steam 自身未刷新库，正常退出后重开 Steam。
 5. 在游戏详情点“游戏参数…”，按显示与性能、同步与兼容性、诊断、启动行为四组保存预设。关联容器默认只读；明确允许后先保存原始配置，再开放有限图形参数管理。关联身份、存档、键位和插件不改变。
+
+### UNBEATABLE 加载与存档
+
+如果 Steam 版 UNBEATABLE（2240620）停在加载画面或只生成 `temp_*.json`，先正常退出该托管环境中的 Steam 和其他 Windows 程序，再从 Harbor 启动游戏，选择**启用并启动**。以后可在游戏的「启动选项 → 存档兼容模式」更改选择。
+
+首次启用会从 Sikarugir 下载约 160 MiB 的 WS11 引擎并校验 SHA-256。Harbor 为该会话选择 DXMT 和 Direct3D 11，保留原图形预设、Steam 安装、游戏 DLL 和存档。无需安装 SaveFix 或关闭备份。
+
+如果以前手动安装过 SaveFix，旧补丁可能仍会跳过游戏备份。Harbor 不会自动撤销补丁。若要恢复原版，先单独备份存档和自定义内容，再通过 Steam 验证游戏文件，确认使用当前版本的原始程序集。
+
+同一容器中的程序共享 Wine 会话。正常退出后，从 Harbor 单独启动 Steam、其他游戏或应用时会切回原引擎。若要回退 Harbor 版本，请先关闭兼容模式，退出该环境中的所有程序，再到「运行环境」选择「恢复原始图形参数」以切回原引擎。
+
+仅支持原配 WS12WineSikarugir11.0_1 的 Harbor 托管环境。关联环境保留原引擎。直接点 Steam 内的「开始游戏」不会触发 Harbor 的选择流程。已用相同版本的 Unity Mono 验证存档操作，实际游戏主菜单与进度读取仍待持有该游戏的用户验证。详见[测试范围](docs/VALIDATION.md)。
 
 ### NieR 显示配置预检
 
@@ -123,7 +135,7 @@ Codex 的 Run 按钮使用同一脚本。其他参数：`--build-only`、`--logs
 ./script/package_dmg.sh
 ```
 
-默认输出 `dist/Harbor-0.6.3-Preview.zip` 及 SHA-256。应用资源从 `.app/Contents/Resources` 读取，不依赖源码或 SwiftPM 的绝对构建路径。GUI 可用 `--data-root /absolute/test/path` 隔离验收数据。升级前应备份 `state.json`；回退旧版应用需使用对应的状态备份，避免旧版丢弃新增应用记录或无法读取新增任务类型。
+默认输出 `dist/Harbor-0.6.4-Preview.zip` 及 SHA-256。应用资源从 `.app/Contents/Resources` 读取。GUI 可用 `--data-root /absolute/test/path` 隔离验收数据。升级前应备份 `state.json`。回退旧版应用需使用对应的状态备份，避免旧版丢弃新增应用记录或无法读取新增任务类型。
 
 ## 状态与限制
 

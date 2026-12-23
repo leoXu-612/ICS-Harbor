@@ -83,11 +83,23 @@ extension AppModel {
         if let pending = pendingLaunch(in: container.id) {
             focusedLaunchID = pending.id; notice = "这个环境已有启动请求，已显示其进度，没有重复启动。"; return
         }
+        let preset = game.map { self.preset($0.id) } ?? GamePreset()
+        if let game, game.appID == LaunchPolicy.unbeatableAppID, game.containerID == container.id,
+           game.availability == .ready, container.origin == .managed, preset.unbeatableCompatibility == nil, canPersist {
+            guard let choice = Panels.chooseUnbeatableCompatibility() else { return }
+            var selected = preset
+            selected.unbeatableCompatibility = choice
+            Task {
+                guard await savePreset(selected, for: game, replacing: preset),
+                      self.preset(game.id) == selected, !self.terminating else { return }
+                self.beginLaunch(container: container, game: game, catalogAdmission: catalogAdmission)
+            }
+            return
+        }
         let record = ActivityRecord(title: "启动 \(game?.name ?? "Steam")", detail: "正在检查磁盘与配置", state: .requested)
         guard let owner = reserveTask(in: container.id, id: record.id, title: record.title) else {
             errorMessage = "请等待组件准备任务完成。"; return
         }
-        let preset = game.map { self.preset($0.id) } ?? GamePreset()
         var progress = LaunchProgress(id: record.id, containerID: container.id, appID: game?.appID, title: game?.name ?? "Steam")
         progress.automaticDisplay = preset.showProgress; progress.warningDelay = TimeInterval(preset.waitThreshold.rawValue)
         let target = LaunchProbeTarget(container: container, game: game, since: progress.startedAt, focusOnWindow: preset.focusOnWindow)
@@ -100,8 +112,9 @@ extension AppModel {
         Task {
             defer { taskRegistry.release(owner) }
             let isCurrent: @MainActor @Sendable () -> Bool = {
-                self.launchRequestIsCurrent(owner, container: container, record: catalogRecord, admission: catalogAdmission)
+                !self.terminating && self.launchRequestIsCurrent(owner, container: container, record: catalogRecord, admission: catalogAdmission)
                     && self.state.bindings.filter { $0.containerID == container.id } == bindings
+                    && (game?.appID != LaunchPolicy.unbeatableAppID || game.map { self.preset($0.id) } == preset)
             }
             @MainActor func checkRequest() throws {
                 guard isCurrent() else {
@@ -125,6 +138,17 @@ extension AppModel {
                     self.launchTargets[record.id] = target
                     self.focusLaunch(record.id)
                     return
+                }
+                if preset.usesUnbeatableEngine,
+                   try await self.prepareUnbeatableEngine(in: container, owner: owner, authorized: isCurrent) {
+                    try checkRequest()
+                    // The initial download may have taken minutes. Check the
+                    // selected disk and game again before changing the session.
+                    try await Task.detached(priority: .userInitiated) {
+                        try Self.validateSteamLaunchFiles(container, game: game, preset: preset, backupRoot: backupRoot, bindings: bindings)
+                        try catalogAdmission?.requireAbsent(in: NativeObservationSnapshot.capture())
+                    }.value
+                    try checkRequest()
                 }
                 let cache: (directory: URL, lease: StorageMaintenance.CacheUse)?
                 if preset.dxmtShaderCache == .enabled {
@@ -165,7 +189,8 @@ extension AppModel {
                     try checkRequest()
                 }
                 await self.dispatchLaunch(container: container, game: game, activityID: record.id, owner: owner,
-                                          target: target, runtimeEnvironment: environment, authorized: isCurrent)
+                                          target: target, runtimeEnvironment: environment,
+                                          unbeatableCompatibility: preset.usesUnbeatableEngine, authorized: isCurrent)
             } catch {
                 guard self.launchProgress[record.id]?.isPending == true else { return }
                 self.failLaunch(record.id, reason: error.localizedDescription)

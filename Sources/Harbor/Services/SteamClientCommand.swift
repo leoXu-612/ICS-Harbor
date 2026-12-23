@@ -3,7 +3,7 @@ import HarborCore
 
 enum SteamClientCommand {
     enum Action {
-        case open, showLibrary, shutdown, game(String)
+        case open, showLibrary, shutdown, game(String), unbeatableD3D11
 
         var arguments: [String] {
             switch self {
@@ -11,6 +11,7 @@ enum SteamClientCommand {
             case .showLibrary: return ["steam://open/games"]
             case .shutdown: return ["-shutdown"]
             case .game(let id): return ["-applaunch", id]
+            case .unbeatableD3D11: return ["-applaunch", LaunchPolicy.unbeatableAppID, "-force-d3d11"]
             }
         }
     }

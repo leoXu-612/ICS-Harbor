@@ -93,6 +93,10 @@ final class TaskRegistry {
         }) else { return false }
         if entries[index].operationActive {
             entries[index].spawn = nil
+            // A launch may prepare its engine, then reuse the same activity
+            // for the actual Steam request once that child has finished.
+            entries[index].activityID = nil
+            entries[index].requestName = nil
         } else {
             entries.remove(at: index)
         }

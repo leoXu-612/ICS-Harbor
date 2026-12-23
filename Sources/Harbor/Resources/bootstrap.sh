@@ -13,6 +13,8 @@ TEMPLATE=Template-1.0.21.tar.xz
 ENGINE=WS12WineSikarugir11.0_1.tar.xz
 TEMPLATE_SHA=bbe996e4e4375318485953d0c7818b7b4b0a4dc1f13303bcc584f99f7602f78d
 ENGINE_SHA=67e29fb3d74f363af39c69ba11f9b13a79812c5db07cf4748672658e4a200a0e
+UNBEATABLE_ENGINE=WS11WineSikarugir11.0.tar.xz
+UNBEATABLE_SHA=d12fa09149b9afd3be349d726eecea6b2216ac574c91f93f56d872bb6ca7b795
 STEAM_SHA=7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb
 FONT_SHA=2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
 FONT_LICENSE_SHA=6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
@@ -86,6 +88,31 @@ fetch_locked() {
   hash_ok "$part" "$expected" || die "SHA-256 不匹配，未执行文件：${part}。官方文件可能更新，请先核对来源并更新命令包，不要跳过校验。"
   mv "$part" "$target"
 }
+
+# Only stage the optional engine. Harbor checks the live session again before
+# exchanging the two directories. Never unpack into the prefix or a game.
+prepare_unbeatable() (
+  platform_check
+  need_app
+  local support="$APP/Contents/SharedSupport" target stage engine
+  target="$support/harbor-wine-alternate"
+  [ ! -L "$support" ] && [ ! -L "$support/wine" ] || die '引擎目录不应为符号链接。'
+  [ ! -e "$target" ] && [ ! -L "$target" ] || die '备用引擎目录已存在，未覆盖。'
+  [ ! -e "$support/wine/.harbor-unbeatable" ] || die '缺少原始引擎，未覆盖现有兼容引擎。'
+  mkdir -p "$CACHE"
+  fetch "$UNBEATABLE_ENGINE" "$UNBEATABLE_SHA" "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/$UNBEATABLE_ENGINE"
+  stage="$(mktemp -d "$support/.harbor-unbeatable.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  /usr/bin/tar -xf "$CACHE/$UNBEATABLE_ENGINE" -C "$stage"
+  engine="$stage/wswine.bundle"
+  [ -x "$engine/bin/wine" ] && [ -x "$engine/bin/wineserver" ] && [ -f "$engine/no_d3dmetal" ] \
+    && [ -f "$engine/lib/wine/x86_64-unix/ntdll.so" ] || die '兼容引擎目录不完整。'
+  printf '%s\n' "$HARBOR_CONTAINER_ID" > "$engine/.harbor-unbeatable"
+  need_app
+  [ ! -e "$target" ] && [ ! -L "$target" ] || die '另一项任务已准备备用引擎，未覆盖。'
+  mv "$engine" "$target"
+  say '已校验并准备 UNBEATABLE 兼容引擎，未更改游戏或存档。'
+)
 
 prepare() {
   platform_check
@@ -241,8 +268,9 @@ install_steam() {
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
+    prepare-unbeatable) prepare_unbeatable ;;
     install) prepare; if steam_exists; then say 'Steam.exe 已存在，保留现有安装。'; else install_steam; fi ;;
     prepare) prepare; install_cjk_font; init_prefix; configure_cjk_font; say '通用 Windows 环境已准备；未下载或安装 Steam。' ;;
-    *) die '内部安装适配器仅支持 install / prepare，请通过 Harbor 界面使用。' ;;
+    *) die '未知的准备操作，请通过 Harbor 界面使用。' ;;
   esac
 fi

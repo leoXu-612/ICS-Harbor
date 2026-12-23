@@ -12,6 +12,7 @@ Harbor 的 Swift、脚本适配层和帆船图标为本仓库实现。MIT 许可
 | --- | --- | --- | --- |
 | Sikarugir 模板 | Template 1.0.21 | [Template releases](https://github.com/Sikarugir-App/Template/releases/tag/v1.0) | `bbe996e4e4375318485953d0c7818b7b4b0a4dc1f13303bcc584f99f7602f78d` |
 | Sikarugir Wine 引擎 | WS12WineSikarugir11.0_1 | [Engines releases](https://github.com/Sikarugir-App/Engines/releases/tag/v1.0) | `67e29fb3d74f363af39c69ba11f9b13a79812c5db07cf4748672658e4a200a0e` |
+| UNBEATABLE 可选兼容引擎 | WS11WineSikarugir11.0 | [Engines releases](https://github.com/Sikarugir-App/Engines/releases/tag/v1.0) | `d12fa09149b9afd3be349d726eecea6b2216ac574c91f93f56d872bb6ca7b795` |
 | Valve Steam 安装器 | SteamSetup.exe，本次固定内容 | [Valve 官方下载](https://cdn.fastly.steamstatic.com/client/installer/SteamSetup.exe) | `7d3654531c32d941b8cae81c4137fc542172bfa9635f169cb392f245a0a12bcb` |
 
 这些二进制不包含在 Harbor 安装包中。脚本只从上述项目的官方发布端下载，校验固定哈希后组装到用户自己的应用数据目录。校验通过只能确认内容与固定文件一致，不等同于安全审计或再分发授权。
