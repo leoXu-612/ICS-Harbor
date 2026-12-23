@@ -178,10 +178,13 @@ struct ContentView: View {
 
     private var detail: some View {
         VStack(spacing: 0) {
+            // The split view measures at minimum width. Unbounded fixed-height text
+            // in either banner can otherwise push the entire sidebar offscreen.
             if let progress = model.currentLaunch, model.section != .activity,
                !(catalogVisible && progress.applicationID != nil
                  && progress.applicationID.map(CatalogRecord.ID.local) == model.selectedCatalogID) {
                 LaunchProgressView(model: model, progress: progress, compact: true)
+                    .lineLimit(3)
                     .padding(.horizontal, CDSSpacing.page)
                     .padding(.top, 16)
                     .padding(.bottom, 2)
@@ -189,6 +192,8 @@ struct ContentView: View {
 
             if let notice = model.notice {
                 CDSNotice(text: notice, onClose: { model.notice = nil })
+                    .lineLimit(3)
+                    .help(notice)
                     .padding(.horizontal, CDSSpacing.page)
                     .padding(.top, 12)
                     .transition(.opacity.combined(with: .move(edge: .top)))
